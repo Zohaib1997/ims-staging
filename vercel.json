@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/inventory/:path*",
+      "destination": "https://wheekeep-staging-31095609.dev.odoo.com/inventory/:path*"
+    }
+  ]
+}
