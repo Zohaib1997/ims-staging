@@ -1,12 +1,8 @@
 // ============================================================================
 // API client — Royal Protocol IMS backend (Odoo)
 // BASE_URL comes from VITE_API_BASE_URL; when empty the app uses the demo flow.
-// All requests use relative paths so they stay same-origin in the browser:
-//   - dev:  Vite's `server.proxy` forwards `/inventory/*` to the Odoo backend.
-//   - prod: Vercel's rewrites (see vercel.json) forward `/inventory/*` to the
-//           Odoo backend.
-// This avoids CORS entirely (Odoo doesn't send CORS headers) and preserves the
-// session cookie which would otherwise be dropped on a cross-origin response.
+// In dev, requests go to relative paths and Vite proxies them to the backend
+// (same-origin → no CORS, and the session cookie is preserved).
 // ============================================================================
 import type { RoleKey } from './data'
 
@@ -15,9 +11,8 @@ export const BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace
 /** True when a backend base URL is configured — drives real auth vs. demo OTP. */
 export const API_ENABLED = BASE_URL.length > 0
 
-// Always relative — the dev server proxy (vite.config.ts) and the production
-// host proxy (vercel.json) forward `/inventory/*` to the real backend.
-const PREFIX = ''
+// Dev: hit relative paths (Vite proxy). Prod build: hit the absolute backend URL.
+const PREFIX = import.meta.env.DEV ? '' : BASE_URL
 
 export interface ApiResult<T = unknown> {
   ok: boolean
