@@ -1,0 +1,373 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import { MON, REQSTATUS, ROLES, type FlowKey, type RequestStatus } from '../../portal/data'
+import { fulfillRequest, getInbound, getOutbound, getTransfers, normalizeFlowList, rejectRequest, type FlowListPage } from '../../portal/api'
+import { usePortal } from '../../portal/usePortal'
+import { IconInbound, IconOutbound, IconPlus, IconSearch, IconSwap } from '../../portal/icons'
+import Pagination from '../Pagination'
+import { usePaged } from '../usePaged'
+import Spinner from '../Spinner'
+
+// flexible text columns (minmax(0,…) so they ellipsis instead of expanding) + fixed
+// right-side columns so storage / qty / status / actions stay aligned across every row.
+const GRID = 'minmax(0,0.8fr) minmax(0,1fr) minmax(0,1.6fr) minmax(0,1.3fr) 120px 64px 132px 210px'
+const PAGE_SIZE = 6
+const API_PAGE_SIZE = 20
+
+function fmtDate(iso: string) {
+  if (!iso) return '—'
+  const d = new Date(iso.length <= 10 ? `${iso}T00:00:00` : iso)
+  if (isNaN(d.getTime())) return iso
+  return `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}`
+}
+
+interface FlowRow {
+  key: string
+  id: string
+  product: string
+  requester: string
+  detail: string
+  date: string
+  storageBg: string
+  storageColor: string
+  storageLabel: string
+  qty: string
+  statusLabel: string
+  statusColor: string
+  statusBg: string
+  canApprove: boolean
+  canFulfil: boolean
+  reqId: string
+  openItemId?: string
+  live: boolean
+  numId: string
+  actionable: boolean
+}
+
+export default function Flow({ flowKey }: { flowKey: FlowKey }) {
+  const p = usePortal()
+  const { state, ar, t, accent, apiAuth, permissions, unitName, storageOf, TYPE_BY_FLOW } = p
+  const token = state.session?.token
+  const liveFlow = apiAuth && !!token && (flowKey === 'inbound' || flowKey === 'outbound' || flowKey === 'transfers')
+  const type = TYPE_BY_FLOW[flowKey]
+
+  // ---- live inbound / outbound list ----
+  const [remote, setRemote] = useState<FlowListPage | null>(null)
+  const [loading, setLoading] = useState(liveFlow)
+  const [apiPage, setApiPage] = useState(1)
+  const [q, setQ] = useState('')
+  // consume the dashboard's one-shot status preset (e.g. "pending" from the Pending-requests card)
+  const [st, setSt] = useState(() => state.flowStatusPreset ?? 'all')
+  useEffect(() => {
+    if (state.flowStatusPreset) p.patch({ flowStatusPreset: null })
+    // run once on mount to clear the one-shot preset
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  useEffect(() => {
+    if (!liveFlow || !token) return
+    let cancelled = false
+    const id = setTimeout(async () => {
+      const call = flowKey === 'outbound' ? getOutbound : flowKey === 'transfers' ? getTransfers : getInbound
+      const res = await call(token, { page: apiPage, page_size: API_PAGE_SIZE, status: st === 'all' ? '' : st, search: q.trim() })
+      if (cancelled) return
+      const norm = res.ok ? normalizeFlowList(res.data) : null
+      if (norm) setRemote(norm)
+      setLoading(false)
+    }, 250)
+    return () => {
+      cancelled = true
+      clearTimeout(id)
+    }
+  }, [liveFlow, flowKey, token, apiPage, q, st, state.dataNonce])
+
+  const using = liveFlow && remote !== null
+
+  const [actingId, setActingId] = useState<string | null>(null)
+  const doAction = async (numId: string, kind: 'reject' | 'fulfill') => {
+    if (!token || actingId) return
+    setActingId(numId)
+    const res = await (kind === 'reject' ? rejectRequest : fulfillRequest)(token, Number(numId))
+    setActingId(null)
+    if (res.ok) {
+      p.toast(kind === 'reject' ? (ar ? 'تم رفض الطلب' : 'Request rejected') : ar ? 'تم تنفيذ الطلب' : 'Request fulfilled')
+      p.refreshData()
+    } else {
+      p.toast(res.error || (ar ? 'تعذّر الإجراء' : 'Action failed'))
+    }
+  }
+  // fulfil/reject is an approval authority — supervisors & admins only (not officers)
+  const canAct = permissions.canApprove
+
+  const flowMeta: Record<FlowKey, { title: string; sub: string; createLabel: string; tint: string; color: string; icon: ReactNode; product: string; detail: string }> = {
+    inbound: { title: t.inboundTitle, sub: t.inboundSub, createLabel: t.newInbound, tint: '#E3F3EB', color: '#0F7A52', icon: <IconInbound size={24} stroke="#0F7A52" />, product: t.colProductIn, detail: t.colTargetLoc },
+    outbound: { title: t.outboundTitle, sub: t.outboundSub, createLabel: t.newOutbound, tint: '#FBEFD8', color: '#A9690A', icon: <IconOutbound size={24} stroke="#A9690A" />, product: t.colProductIn, detail: t.colIssueFrom },
+    transfers: { title: t.transfersTitle, sub: t.transfersSub, createLabel: t.newTransfer, tint: '#E5EEF7', color: '#2C6BA8', icon: <IconSwap size={24} stroke="#2C6BA8" />, product: t.colProductIn, detail: t.colRoute },
+  }
+  const fm = flowMeta[flowKey]
+
+  const storageBadge = (portableStorage: boolean) => ({
+    label: portableStorage ? t.stPortable : t.stWarehouse,
+    bg: portableStorage ? '#EFE8FA' : '#E9F1F6',
+    color: portableStorage ? '#6A4BA8' : '#3A6480',
+  })
+
+  // ---- demo dataset ----
+  let visible = state.role === 'officer' ? state.requests.filter((r) => r.role === 'officer') : state.requests
+  visible = visible.filter((r) => r.type === type)
+  const countBy = (s: string) => visible.filter((r) => r.status === s).length
+  const demoRows: FlowRow[] = visible.map((r) => {
+    const it = state.items.find((i) => i.id === r.itemId)
+    const meta = REQSTATUS[r.status]
+    let product = it ? (ar ? it.nameAr : it.nameEn) : r.newProduct ? (ar ? r.newProduct.nameAr : r.newProduct.nameEn) : r.itemId || ''
+    if (r.type === 'store' && r.newProduct) product = `${product} · ${t.newProductBadge}`
+    let detail = ''
+    if (r.type === 'store') detail = unitName(r.toLoc)
+    else if (r.type === 'retrieve') detail = unitName(r.fromLoc || (it ? it.loc : null))
+    else if (r.type === 'transfer') detail = `${unitName(r.fromLoc)} ${t.routeArrow} ${unitName(r.toLoc)}`
+    const sLoc = r.type === 'retrieve' ? r.fromLoc || (it ? it.loc : '') : r.toLoc
+    const sg = storageOf(sLoc || '')
+    return {
+      key: r.id,
+      id: r.id,
+      product,
+      requester: ar ? ROLES[r.role].userAr : ROLES[r.role].userEn,
+      detail,
+      date: r.txnDate || r.createdAt.split(',')[0],
+      storageBg: sg.bg,
+      storageColor: sg.color,
+      storageLabel: sg.label,
+      qty: String(r.qty || 1),
+      statusLabel: meta[ar ? 'ar' : 'en'],
+      statusColor: meta.color,
+      statusBg: meta.bg,
+      canApprove: permissions.canApprove && r.status === 'pending',
+      canFulfil: permissions.canMove && r.status === 'approved',
+      reqId: r.id,
+      openItemId: r.itemId || undefined,
+      live: false,
+      numId: r.id,
+      actionable: false,
+    }
+  })
+  const paged = usePaged(demoRows, PAGE_SIZE, `${flowKey}|${state.role}|${state.lang}`)
+
+  // ---- live rows ----
+  const liveRows: FlowRow[] = using
+    ? remote!.rows.map((r) => {
+        const meta = REQSTATUS[(r.statusValue as RequestStatus) in REQSTATUS ? (r.statusValue as RequestStatus) : 'pending']
+        const sg = storageBadge(/portab|محمول/i.test(r.storage))
+        return {
+          key: r.id || r.reference,
+          id: r.reference,
+          product: r.product,
+          requester: r.requestedBy,
+          detail: r.detail || '—',
+          date: fmtDate(r.date),
+          storageBg: sg.bg,
+          storageColor: sg.color,
+          storageLabel: sg.label,
+          qty: String(r.qty),
+          statusLabel: r.statusLabel || meta[ar ? 'ar' : 'en'],
+          statusColor: meta.color,
+          statusBg: meta.bg,
+          canApprove: false,
+          canFulfil: false,
+          reqId: r.reference,
+          live: true,
+          numId: r.id,
+          actionable: r.statusValue === 'pending' || r.statusValue === 'approved',
+        }
+      })
+    : []
+
+  const rows = using ? liveRows : paged.pageItems
+  const counts = using
+    ? [
+        { label: t.flowTotal, value: String(remote!.counts.total), color: '#1c3a4a' },
+        { label: t.flowPending, value: String(remote!.counts.pending), color: '#A9690A' },
+        { label: t.flowApproved, value: String(remote!.counts.approved), color: '#2C6BA8' },
+        { label: t.flowFulfilled, value: String(remote!.counts.fulfilled), color: '#0F7A52' },
+        { label: t.stepRejected, value: String(remote!.counts.rejected), color: '#C23B3B' },
+      ]
+    : [
+        { label: t.flowTotal, value: String(visible.length), color: '#1c3a4a' },
+        { label: t.flowPending, value: String(countBy('pending')), color: '#A9690A' },
+        { label: t.flowApproved, value: String(countBy('approved')), color: '#2C6BA8' },
+        { label: t.flowFulfilled, value: String(countBy('fulfilled')), color: '#0F7A52' },
+        { label: t.stepRejected, value: String(countBy('rejected')), color: '#C23B3B' },
+      ]
+
+  const statusOptions = [
+    { id: 'all', label: t.catalogAll },
+    { id: 'pending', label: REQSTATUS.pending[ar ? 'ar' : 'en'] },
+    { id: 'approved', label: REQSTATUS.approved[ar ? 'ar' : 'en'] },
+    { id: 'fulfilled', label: REQSTATUS.fulfilled[ar ? 'ar' : 'en'] },
+    { id: 'rejected', label: REQSTATUS.rejected[ar ? 'ar' : 'en'] },
+  ]
+
+  return (
+    <div style={{ maxWidth: 1040, margin: '0 auto', animation: 'rpFadeUp .25s ease' }}>
+      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, marginBottom: 18, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <span style={{ width: 46, height: 46, borderRadius: 12, background: fm.tint, color: fm.color, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            {fm.icon}
+          </span>
+          <div>
+            <h1 style={{ fontSize: 25, fontWeight: 700, margin: 0 }}>{fm.title}</h1>
+            <p style={{ color: '#5E7686', fontSize: 14, margin: '4px 0 0' }}>{fm.sub}</p>
+          </div>
+        </div>
+        {permissions.canRequest && (
+          <button
+            onClick={() => p.openFlowRequest(flowKey)}
+            style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 14, padding: '11px 20px', borderRadius: 10, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8 }}
+          >
+            <IconPlus />
+            {fm.createLabel}
+          </button>
+        )}
+      </div>
+
+      {liveFlow && (
+        <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
+          <div style={{ flex: 1, minWidth: 220, position: 'relative', display: 'flex', alignItems: 'center' }}>
+            <IconSearch size={16} style={{ position: 'absolute', insetInlineStart: 13, pointerEvents: 'none' }} />
+            <input
+              value={q}
+              onChange={(e) => { setQ(e.target.value); setApiPage(1) }}
+              placeholder={t.search}
+              className="rp-input"
+              style={{ width: '100%', height: 42, border: '1px solid #E2E9EE', borderRadius: 10, paddingInline: '38px 14px', fontSize: 13.5, background: '#fff', color: '#112A38', outline: 'none' }}
+            />
+          </div>
+          <select value={st} onChange={(e) => { setSt(e.target.value); setApiPage(1) }} style={{ height: 42, border: '1px solid #E2E9EE', borderRadius: 10, padding: '0 34px 0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', cursor: 'pointer', minWidth: 170 }}>
+            {statusOptions.map((o) => (
+              <option key={o.id} value={o.id}>{o.label}</option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 12, marginBottom: 20 }}>
+        {counts.map((c) => (
+          <div key={c.label} style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 12, padding: '14px 16px' }}>
+            {loading ? <span className="rp-skel" style={{ display: 'block', height: 23, width: '40%' }} /> : <div style={{ fontSize: 23, fontWeight: 700, color: c.color, lineHeight: 1 }}>{c.value}</div>}
+            <div style={{ fontSize: 12, color: '#7e93a0', marginTop: 5 }}>{c.label}</div>
+          </div>
+        ))}
+      </div>
+
+      <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, overflow: 'hidden' }}>
+        <div style={{ overflowX: 'auto' }}>
+        <div style={{ minWidth: 1000 }}>
+        <div
+          style={{
+            display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '12px 20px', background: '#F6F9FB',
+            borderBottom: '1px solid #E8EEF2', fontSize: 11, fontWeight: 700, letterSpacing: '.4px',
+            textTransform: 'uppercase', color: '#8195a1',
+          }}
+        >
+          <span>{t.colRequest}</span>
+          <span>{t.colDate}</span>
+          <span>{fm.product}</span>
+          <span>{fm.detail}</span>
+          <span>{t.colStorage}</span>
+          <span style={{ textAlign: 'end' }}>{t.colReqQty}</span>
+          <span>{t.colStatus}</span>
+          <span />
+        </div>
+
+        {loading ? (
+          Array.from({ length: 5 }).map((_, i) => (
+            <div key={i} style={{ display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '16px 20px', borderBottom: '1px solid #F2F5F7', alignItems: 'center' }}>
+              <span className="rp-skel" style={{ height: 12, width: '80%' }} />
+              <span className="rp-skel" style={{ height: 12, width: '85%' }} />
+              <span className="rp-skel" style={{ height: 12, width: '70%' }} />
+              <span className="rp-skel" style={{ height: 12, width: '60%' }} />
+              <span className="rp-skel" style={{ height: 18, width: 64, borderRadius: 999 }} />
+              <span className="rp-skel" style={{ height: 12, width: 30, justifySelf: 'end' }} />
+              <span className="rp-skel" style={{ height: 18, width: 70, borderRadius: 999 }} />
+              <span />
+            </div>
+          ))
+        ) : rows.length === 0 ? (
+          <div style={{ padding: 56, textAlign: 'center', color: '#9aabb6' }}>{t.noRequests}</div>
+        ) : (
+          rows.map((row) => (
+            <div key={row.key} style={{ display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '14px 20px', borderBottom: '1px solid #F2F5F7', alignItems: 'center' }}>
+              <span style={{ fontSize: 12.5, fontWeight: 700, color: '#6c8392', letterSpacing: '.3px' }}>{row.id}</span>
+              <span style={{ fontSize: 12.5, color: '#5b7280', whiteSpace: 'nowrap' }}>{row.date}</span>
+              <div onClick={() => row.openItemId && p.openItem(row.openItemId)} style={{ minWidth: 0, cursor: row.openItemId ? 'pointer' : 'default' }}>
+                <div className={row.openItemId ? 'rp-link' : undefined} style={{ fontSize: 13.5, fontWeight: 600, color: '#1c3a4a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {row.product}
+                </div>
+                <div style={{ fontSize: 11.5, color: '#93a6b1', marginTop: 2 }}>{row.requester}</div>
+              </div>
+              <span style={{ fontSize: 12.5, color: '#5b7280', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.detail}</span>
+              </span>
+              <span>
+                <span style={{ fontSize: 11, fontWeight: 600, padding: '4px 9px', borderRadius: 999, background: row.storageBg, color: row.storageColor, whiteSpace: 'nowrap' }}>
+                  {row.storageLabel}
+                </span>
+              </span>
+              <span style={{ textAlign: 'end', fontSize: 15, fontWeight: 700, color: '#1c3a4a', fontVariantNumeric: 'tabular-nums' }}>{row.qty}</span>
+              <span>
+                <span style={{ fontSize: 11.5, fontWeight: 600, padding: '4px 10px', borderRadius: 999, background: row.statusBg, color: row.statusColor, whiteSpace: 'nowrap' }}>
+                  {row.statusLabel}
+                </span>
+              </span>
+              <span style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                {row.live
+                  ? canAct && row.actionable && (
+                      <>
+                        <button onClick={() => doAction(row.numId, 'fulfill')} disabled={actingId === row.numId} style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 12.5, padding: '7px 14px', borderRadius: 8, cursor: actingId === row.numId ? 'wait' : 'pointer', whiteSpace: 'nowrap', opacity: actingId === row.numId ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          {actingId === row.numId && <Spinner size={13} />}
+                          {t.fulfil}
+                        </button>
+                        <button onClick={() => doAction(row.numId, 'reject')} disabled={actingId === row.numId} style={{ border: '1px solid #E8D0D0', background: '#fff', color: '#C23B3B', fontWeight: 600, fontSize: 12.5, padding: '7px 12px', borderRadius: 8, cursor: actingId === row.numId ? 'wait' : 'pointer', opacity: actingId === row.numId ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          {actingId === row.numId && <Spinner size={13} />}
+                          {t.reject}
+                        </button>
+                      </>
+                    )
+                  : (
+                    <>
+                      {row.canApprove && (
+                        <>
+                          <button onClick={() => p.approveReq(row.reqId)} style={{ border: 'none', background: '#0F7A52', color: '#fff', fontWeight: 600, fontSize: 12.5, padding: '7px 14px', borderRadius: 8, cursor: 'pointer' }}>
+                            {t.approve}
+                          </button>
+                          <button onClick={() => p.rejectReq(row.reqId)} style={{ border: '1px solid #E8D0D0', background: '#fff', color: '#C23B3B', fontWeight: 600, fontSize: 12.5, padding: '7px 12px', borderRadius: 8, cursor: 'pointer' }}>
+                            {t.reject}
+                          </button>
+                        </>
+                      )}
+                      {row.canFulfil && (
+                        <button onClick={() => p.fulfilReq(row.reqId)} style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 12.5, padding: '7px 14px', borderRadius: 8, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                          {t.fulfil}
+                        </button>
+                      )}
+                    </>
+                  )}
+              </span>
+            </div>
+          ))
+        )}
+        </div>
+        </div>
+        {loading ? null : using ? (
+          <Pagination
+            page={Math.max(0, remote!.page - 1)}
+            pageCount={remote!.totalPages}
+            total={remote!.total}
+            start={(remote!.page - 1) * remote!.pageSize}
+            end={(remote!.page - 1) * remote!.pageSize + remote!.rows.length}
+            onPage={(pp) => setApiPage(pp + 1)}
+          />
+        ) : (
+          <Pagination page={paged.page} pageCount={paged.pageCount} total={paged.total} start={paged.start} end={paged.end} onPage={paged.setPage} />
+        )}
+      </div>
+    </div>
+  )
+}

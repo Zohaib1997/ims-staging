@@ -1,0 +1,331 @@
+import { useEffect, useState, type CSSProperties } from 'react'
+import {
+  createInbound,
+  getCatalog,
+  getCategories,
+  getLocations,
+  normalizeCatalog,
+  normalizeCategories,
+  normalizeLocations,
+  type CatalogItem,
+  type Category,
+  type LocSite,
+} from '../portal/api'
+import { usePortal } from '../portal/usePortal'
+import { IconPlus } from '../portal/icons'
+import SearchSelect from './SearchSelect'
+import Spinner from './Spinner'
+
+interface ShelfOpt {
+  id: string
+  label: string
+}
+
+const inputBase: CSSProperties = {
+  width: '100%', height: 44, border: '1px solid #E2E9EE', borderRadius: 10, padding: '0 13px',
+  fontSize: 13.5, color: '#112A38', background: '#F8FAFB', outline: 'none',
+}
+
+function Label({ children, hint }: { children: React.ReactNode; hint?: string }) {
+  return (
+    <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: 12.5, fontWeight: 600, color: '#5b7280', margin: '0 0 8px' }}>
+      <span>{children}</span>
+      {hint && <span style={{ fontSize: 11.5, color: '#aab9c2' }}>{hint}</span>}
+    </label>
+  )
+}
+
+export default function InboundCreateForm() {
+  const p = usePortal()
+  const { ar, t, accent, accentDark } = p
+  const token = p.state.session?.token as string
+
+  const [mode, setMode] = useState<'new' | 'existing'>('new')
+  const [storageType, setStorageType] = useState<'warehouse' | 'portable'>('warehouse')
+  const [cats, setCats] = useState<Category[]>([])
+  const [warehouses, setWarehouses] = useState<LocSite[]>([])
+  const [portables, setPortables] = useState<ShelfOpt[]>([])
+  const [items, setItems] = useState<CatalogItem[]>([])
+  const [optsLoading, setOptsLoading] = useState(true)
+
+  const [productName, setProductName] = useState('')
+  const [categoryId, setCategoryId] = useState('')
+  const [color, setColor] = useState('')
+  const [serial, setSerial] = useState('')
+  const [qty, setQty] = useState('1')
+  // warehouse destination: pick a site, then a combined zone · shelf
+  const [siteId, setSiteId] = useState('')
+  const [shelfId, setShelfId] = useState('')
+  const [portableId, setPortableId] = useState('')
+  const [photos, setPhotos] = useState<string[]>([])
+  const [existingId, setExistingId] = useState('')
+  const [lotNumber, setLotNumber] = useState('')
+  const [lotExpiry, setLotExpiry] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  // categories + destinations (warehouse hierarchy + portable units), one-time
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const [catRes, locRes] = await Promise.all([getCategories(token), getLocations(token)])
+      if (cancelled) return
+      const cs = (catRes.ok && normalizeCategories(catRes.data)) || []
+      const loc = locRes.ok ? normalizeLocations(locRes.data) : null
+      const whs = loc?.warehouses ?? []
+      const pt: ShelfOpt[] = (loc?.portable ?? []).map((u) => ({ id: u.id, label: [u.name, u.tag, u.city].filter(Boolean).join(' · ') }))
+      const firstSite = whs[0]
+      setCats(cs)
+      setWarehouses(whs)
+      setPortables(pt)
+      setCategoryId(cs[0]?.id ?? '')
+      setSiteId(firstSite?.id ?? '')
+      setShelfId(firstSite?.zones[0]?.shelves[0]?.id ?? '')
+      setPortableId(pt[0]?.id ?? '')
+      setOptsLoading(false)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [token])
+
+  // ---- warehouse: pick a site, then a combined zone · shelf ----
+  const selectedSite = warehouses.find((w) => w.id === siteId)
+  // flatten the site's shelves into "Zone · Shelf" options
+  const shelfOptions = (selectedSite?.zones ?? []).flatMap((z) => z.shelves.map((s) => ({ id: s.id, label: `${z.name} · ${s.name}` })))
+  const pickSite = (id: string) => {
+    const s = warehouses.find((w) => w.id === id)
+    setSiteId(id)
+    setShelfId(s?.zones[0]?.shelves[0]?.id ?? '')
+  }
+  const pickShelf = (id: string) => setShelfId(id)
+
+  // the chosen destination depends on the storage-type tab
+  const destId = storageType === 'warehouse' ? shelfId : portableId
+
+  // existing mode: the item is chosen first (independent of destination) —
+  // load all in-stock items once
+  useEffect(() => {
+    if (mode !== 'existing') return
+    let cancelled = false
+    ;(async () => {
+      const res = await getCatalog(token, { page: 1, page_size: 100, search: '' })
+      if (cancelled) return
+      // hide out-of-stock items from the dropdown
+      const list = ((res.ok && normalizeCatalog(res.data)?.items) || []).filter((i) => i.qty > 0)
+      setItems(list)
+      setExistingId(list[0]?.id ?? '')
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [mode, token])
+
+  const selectedCat = cats.find((c) => c.id === categoryId)
+  const selectedItem = items.find((i) => i.id === existingId)
+  const trackExpiry = mode === 'new' ? !!selectedCat?.trackExpiry : !!selectedItem?.trackExpiry
+
+  const num = (v: string) => Math.max(0, parseInt(v, 10) || 0)
+  const qtyN = num(qty)
+  // check-in ADDS stock, so quantity is unbounded (the cap only applies to check-out).
+  // We still surface current on-hand as an informational hint in existing mode.
+  const onHandInfo = mode === 'existing' && selectedItem ? selectedItem.qty : null
+  const lotInvalid = trackExpiry && (!lotNumber.trim() || !lotExpiry)
+  const invalid =
+    qtyN < 1 ||
+    !destId ||
+    lotInvalid ||
+    (mode === 'new' ? !productName.trim() || !categoryId : !existingId)
+
+  const addPhotos = (files: FileList | null) => {
+    Array.from(files || []).slice(0, 5).forEach((file) => {
+      const reader = new FileReader()
+      reader.onload = (e) => setPhotos((prev) => [...prev, e.target?.result as string].slice(0, 6))
+      reader.readAsDataURL(file)
+    })
+  }
+
+  const submit = async () => {
+    if (invalid || busy) return
+    setBusy(true)
+    setError('')
+    const quantity = qtyN
+    // destination: warehouse shelf → shelf_id, portable unit → portable_storage_id.
+    // storage_type is sent explicitly so the backend routes to the right place.
+    const dest =
+      storageType === 'warehouse'
+        ? { storage_type: 'warehouse' as const, shelf_id: Number(destId) }
+        : { storage_type: 'portable' as const, portable_storage_id: Number(destId) }
+    const lot = trackExpiry ? { lot_number: lotNumber.trim(), lot_expiry: lotExpiry } : {}
+    const body =
+      mode === 'new'
+        ? {
+            product_name: productName.trim(),
+            product_category_id: Number(categoryId),
+            quantity,
+            ...dest,
+            ...(serial.trim() ? { serial_number: serial.trim() } : {}),
+            ...(color.trim() ? { color: color.trim() } : {}),
+            ...(photos.length ? { photos } : {}),
+            ...lot,
+          }
+        : { item_id: Number(existingId), quantity, ...dest, ...lot }
+    const res = await createInbound(token, body)
+    setBusy(false)
+    if (res.ok) {
+      p.closeRequestModal()
+      p.toast(ar ? 'تم رفع طلب الاستلام' : 'Check-in request raised')
+      p.go('inbound')
+      p.refreshData()
+    } else {
+      setError(res.error || (ar ? 'تعذّر الحفظ' : 'Could not save'))
+    }
+  }
+
+  const seg = (active: boolean): CSSProperties => ({
+    flex: 1, border: active ? `1px solid ${accent}` : '1px solid #E2E9EE', background: active ? 'rgba(0,174,239,0.10)' : '#fff',
+    color: active ? accentDark : '#5b7280', fontWeight: 600, fontSize: 13, padding: 10, borderRadius: 9, cursor: 'pointer',
+  })
+  const switchStorage = (next: 'warehouse' | 'portable') => setStorageType(next)
+  const destBlock = (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div>
+        <Label>{t.storageType}</Label>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button onClick={() => switchStorage('warehouse')} style={seg(storageType === 'warehouse')}>{t.stWarehouse}</button>
+          <button onClick={() => switchStorage('portable')} style={seg(storageType === 'portable')}>{t.stPortable}</button>
+        </div>
+      </div>
+      {storageType === 'warehouse' ? (
+        <>
+          <div>
+            <Label>{t.site}</Label>
+            <SearchSelect ar={ar} value={siteId} onChange={pickSite} options={warehouses.map((w) => ({ id: w.id, label: w.displayName || w.name }))} />
+          </div>
+          <div>
+            <Label>{`${t.zone} · ${t.shelf}`}</Label>
+            <SearchSelect ar={ar} value={shelfId} onChange={pickShelf} options={shelfOptions} />
+          </div>
+        </>
+      ) : (
+        <div>
+          <Label>{t.portableStorageLabel}</Label>
+          <SearchSelect ar={ar} value={portableId} onChange={setPortableId} options={portables} />
+        </div>
+      )}
+    </div>
+  )
+  const qtyField = (
+    <div>
+      <Label hint={onHandInfo != null ? `${onHandInfo} ${t.onHand}` : undefined}>{t.quantity}</Label>
+      <input type="number" min={1} value={qty} onChange={(e) => setQty(e.target.value)} className="rp-input" style={inputBase} />
+    </div>
+  )
+
+  return (
+    <div onClick={p.closeRequestModal} style={{ position: 'fixed', inset: 0, background: 'rgba(11,42,59,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, backdropFilter: 'blur(2px)' }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: '#fff', borderRadius: 18, width: 480, maxWidth: '92vw', padding: 28, animation: 'rpFadeUp .2s ease', maxHeight: '90vh', overflow: 'auto' }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 6 }}>
+          <h2 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>{t.newInbound}</h2>
+          <button onClick={p.closeRequestModal} style={{ border: 'none', background: '#F1F5F7', width: 32, height: 32, borderRadius: 8, cursor: 'pointer', color: '#5b7280', fontSize: 17 }}>×</button>
+        </div>
+        <p style={{ fontSize: 13.5, color: '#7e93a0', margin: '0 0 20px' }}>{t.inboundSub}</p>
+
+        {optsLoading ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {Array.from({ length: 4 }).map((_, i) => (
+              <span key={i} className="rp-skel" style={{ height: 44, borderRadius: 10 }} />
+            ))}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button onClick={() => setMode('new')} style={seg(mode === 'new')}>{t.modeNew}</button>
+              <button onClick={() => setMode('existing')} style={seg(mode === 'existing')}>{t.modeExisting}</button>
+            </div>
+
+            {mode === 'new' ? (
+              <>
+                <div>
+                  <Label>{t.productName}</Label>
+                  <input value={productName} onChange={(e) => setProductName(e.target.value)} placeholder={t.productNamePlaceholder} className="rp-input" style={inputBase} />
+                </div>
+                <div>
+                  <Label>{t.category}</Label>
+                  <SearchSelect
+                    ar={ar}
+                    value={categoryId}
+                    onChange={setCategoryId}
+                    options={cats.map((c) => ({ id: c.id, label: `${c.name}${c.trackExpiry ? ` · ${t.tracksExpiry}` : ''}` }))}
+                  />
+                </div>
+                <div style={{ display: 'flex', gap: 12 }}>
+                  <div style={{ flex: 1 }}>
+                    <Label hint={t.optional}>{t.colorLabel}</Label>
+                    <input value={color} onChange={(e) => setColor(e.target.value)} className="rp-input" style={inputBase} />
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <Label hint={t.optional}>{t.serialNumber}</Label>
+                    <input value={serial} onChange={(e) => setSerial(e.target.value)} placeholder="RP-1051" className="rp-input" style={inputBase} />
+                  </div>
+                </div>
+                <div>
+                  <Label hint={t.optional}>{t.photos}</Label>
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                    {photos.map((src, i) => (
+                      <div key={i} style={{ position: 'relative', width: 68, height: 68, borderRadius: 10, overflow: 'hidden', border: '1px solid #E2E9EE', backgroundSize: 'cover', backgroundPosition: 'center', backgroundImage: `url(${src})` }}>
+                        <button onClick={() => setPhotos((prev) => prev.filter((_, j) => j !== i))} style={{ position: 'absolute', top: 3, insetInlineEnd: 3, width: 19, height: 19, borderRadius: '50%', border: 'none', background: 'rgba(11,42,59,0.78)', color: '#fff', fontSize: 12, lineHeight: 1, cursor: 'pointer' }}>×</button>
+                      </div>
+                    ))}
+                    <label className="rp-upload" style={{ width: 68, height: 68, borderRadius: 10, border: '1.5px dashed #C3D2DC', background: '#F8FAFB', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4, cursor: 'pointer', color: '#7e93a0' }}>
+                      <IconPlus size={20} width={2} />
+                      <span style={{ fontSize: 10, fontWeight: 600 }}>{t.addPhoto}</span>
+                      <input type="file" accept="image/*" multiple onChange={(e) => addPhotos(e.target.files)} style={{ display: 'none' }} />
+                    </label>
+                  </div>
+                </div>
+                {destBlock}
+                {qtyField}
+              </>
+            ) : (
+              <>
+                <div>
+                  <Label>{t.selectItem}</Label>
+                  <SearchSelect
+                    ar={ar}
+                    value={existingId}
+                    onChange={setExistingId}
+                    placeholder={t.noItemsHere}
+                    options={items.map((i) => ({ id: i.id, label: `${i.code ? `${i.code} · ` : ''}${i.name} · ${i.qty} ${t.onHand}` }))}
+                  />
+                </div>
+                {destBlock}
+                {qtyField}
+              </>
+            )}
+
+            {trackExpiry && (
+              <div style={{ display: 'flex', gap: 12 }}>
+                <div style={{ flex: 1 }}>
+                  <Label>{t.lotNumber}</Label>
+                  <input value={lotNumber} onChange={(e) => setLotNumber(e.target.value)} placeholder="LOT-0712" className="rp-input" style={{ ...inputBase, border: `1px solid ${lotNumber.trim() ? '#E2E9EE' : '#E0A6A6'}` }} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <Label>{t.lotExpiry}</Label>
+                  <input type="date" value={lotExpiry} onChange={(e) => setLotExpiry(e.target.value)} className="rp-input" style={{ ...inputBase, border: `1px solid ${lotExpiry ? '#E2E9EE' : '#E0A6A6'}` }} />
+                </div>
+              </div>
+            )}
+
+            {error && <p style={{ color: '#C23B3B', fontSize: 12.5, fontWeight: 600, margin: 0 }}>{error}</p>}
+
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 4 }}>
+              <button onClick={p.closeRequestModal} style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#1c3a4a', fontWeight: 600, fontSize: 14, padding: '11px 20px', borderRadius: 10, cursor: 'pointer' }}>{t.cancel}</button>
+              <button onClick={submit} disabled={invalid || busy} style={{ border: 'none', background: invalid || busy ? '#cfdbe2' : accent, color: invalid || busy ? '#8aa0ad' : '#042331', fontWeight: 700, fontSize: 14, padding: '11px 24px', borderRadius: 10, cursor: invalid || busy ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8 }}>{busy && <Spinner />}{t.submitRequest}</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

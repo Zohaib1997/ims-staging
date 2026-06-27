@@ -1,0 +1,345 @@
+import { useEffect, useState, type KeyboardEvent } from 'react'
+import { createShelf, createSite, createZone, getLocations, normalizeLocations, type LocationsData } from '../../portal/api'
+import { usePortal } from '../../portal/usePortal'
+import { IconBuilding, IconPlus, IconPortable } from '../../portal/icons'
+import Spinner from '../Spinner'
+
+interface ShelfView { id: string; name: string; tempType: boolean; typeLabel: string; count: number }
+interface ZoneView { key: string; name: string; count: number; shelves: ShelfView[] }
+interface SiteView { id: string; name: string; meta: string; count: number; zones: ZoneView[] }
+interface PortView { id: string; tag: string; name: string; tempType: boolean; typeLabel: string; count: number; size: string; query: string }
+
+export default function Locations() {
+  const p = usePortal()
+  const { state, ar, t, accent, accentDark, locs, sites, portable, apiAuth, permissions } = p
+  const token = state.session?.token
+  const canManage = permissions.canManageLocations
+  const add = state.add
+  const chevron = ar ? '‹' : '›'
+
+  const liveLoc = apiAuth && !!token
+  const [remote, setRemote] = useState<LocationsData | null>(null)
+  const [loading, setLoading] = useState(liveLoc)
+  const [siteCity, setSiteCity] = useState('')
+  const [siteFeatures, setSiteFeatures] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const refetch = async () => {
+    if (!token) return
+    const res = await getLocations(token)
+    if (res.ok) {
+      const n = normalizeLocations(res.data)
+      if (n) setRemote(n)
+    }
+  }
+  useEffect(() => {
+    if (!liveLoc || !token) return
+    let cancelled = false
+    ;(async () => {
+      const res = await getLocations(token)
+      if (cancelled) return
+      if (res.ok) {
+        const n = normalizeLocations(res.data)
+        if (n) setRemote(n)
+      }
+      setLoading(false)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [liveLoc, token])
+
+  const using = liveLoc && remote !== null
+
+  const typeBadge = (temp: boolean) => ({
+    label: temp ? t.locTypeTemp : t.locTypeDry,
+    bg: temp ? '#E5EEF7' : '#EEF2F0',
+    color: temp ? '#2C6BA8' : '#5b7280',
+  })
+
+  // ---- commit an add (API when live, demo otherwise) ----
+  const commit = async () => {
+    if (!liveLoc) {
+      p.commitAdd()
+      return
+    }
+    const val = state.addVal.trim()
+    if (!val || !token || busy) return
+    const a = state.add
+    setBusy(true)
+    let res
+    if (a.level === 'site') {
+      if (!siteCity.trim()) {
+        setBusy(false)
+        return
+      }
+      res = await createSite(token, { name: val, features: siteFeatures.trim(), city: siteCity.trim() })
+    } else if (a.level === 'zone') {
+      res = await createZone(token, { site_id: Number(a.siteId), name: val })
+    } else {
+      res = await createShelf(token, { zone_id: Number(a.zoneKey), name: val, type: state.addType })
+    }
+    setBusy(false)
+    if (res?.ok) {
+      p.cancelAdd()
+      setSiteCity('')
+      setSiteFeatures('')
+      await refetch()
+      p.toast(ar ? 'تمت الإضافة' : 'Added')
+    } else {
+      p.toast(res?.error || (ar ? 'تعذّر الحفظ' : 'Could not save'))
+    }
+  }
+  const onAddKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') commit()
+    else if (e.key === 'Escape') p.cancelAdd()
+  }
+
+  // ---- build the unified view ----
+  let sitesView: SiteView[]
+  let portableView: PortView[]
+  if (using) {
+    sitesView = remote!.warehouses.map((w) => ({
+      id: w.id,
+      name: w.displayName || w.name,
+      meta: [w.features, w.city].filter(Boolean).join(' · '),
+      count: w.itemCount,
+      zones: w.zones.map((z) => ({
+        key: z.id,
+        name: z.name,
+        count: z.itemCount,
+        shelves: z.shelves.map((s) => ({ id: s.id, name: s.name, tempType: s.type !== 'dry', typeLabel: s.typeLabel || (s.type !== 'dry' ? t.locTypeTemp : t.locTypeDry), count: s.itemCount })),
+      })),
+    }))
+    portableView = remote!.portable.map((u) => ({ id: u.id, tag: u.tag || u.name, name: u.name, tempType: u.type !== 'dry', typeLabel: u.typeLabel || (u.type !== 'dry' ? t.locTypeTemp : t.locTypeDry), count: u.itemCount, size: u.size, query: u.tag || u.name }))
+  } else {
+    sitesView = sites.map((site) => {
+      const siteLocs = Object.keys(locs).filter((k) => locs[k].siteId === site.id)
+      const derivedZones = [...new Set(siteLocs.map((k) => locs[k].zone))]
+      const declaredZones = state.extraZones.filter((z) => z.siteId === site.id).map((z) => z.zone)
+      const zoneNames = [...new Set([...derivedZones, ...declaredZones])]
+      return {
+        id: site.id,
+        name: ar ? site.ar : site.en,
+        meta: ar ? site.metaAr : site.metaEn,
+        count: state.items.filter((i) => locs[i.loc] && locs[i.loc].siteId === site.id).length,
+        zones: zoneNames.map((zn) => {
+          const units = siteLocs.filter((k) => locs[k].zone === zn)
+          return {
+            key: zn,
+            name: units.length && ar ? locs[units[0]].zoneAr : zn,
+            count: state.items.filter((i) => units.includes(i.loc)).length,
+            shelves: units.map((u) => ({ id: u, name: ar ? locs[u].unitAr : locs[u].unit, tempType: locs[u].type === 'temp', typeLabel: locs[u].type === 'temp' ? t.locTypeTemp : t.locTypeDry, count: state.items.filter((i) => i.loc === u).length })),
+          }
+        }),
+      }
+    })
+    portableView = Object.keys(portable).map((pid) => {
+      const pu = portable[pid]
+      return { id: pid, tag: pu.tag, name: ar ? pu.nameAr : pu.nameEn, tempType: pu.type === 'temp', typeLabel: pu.type === 'temp' ? t.locTypeTemp : t.locTypeDry, count: state.items.filter((i) => i.loc === pid).length, size: ar ? pu.sizeAr : pu.sizeEn, query: pu.tag }
+    })
+  }
+
+  // ---- shared bits ----
+  const addInput = (placeholder: string, h: number) => (
+    <input value={state.addVal} onChange={(e) => p.setAddVal(e.target.value)} onKeyDown={onAddKey} placeholder={placeholder} autoFocus style={{ width: '100%', height: h, border: '1px solid #E2E9EE', borderRadius: 8, padding: '0 11px', fontSize: 13, color: '#112A38', background: '#fff', outline: 'none' }} />
+  )
+  const addActions = (
+    <div style={{ display: 'flex', gap: 6 }}>
+      <button onClick={commit} disabled={busy} style={{ flex: 1, border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 12.5, padding: 8, borderRadius: 8, cursor: busy ? 'wait' : 'pointer', opacity: busy ? 0.7 : 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+        {busy && <Spinner size={13} />}
+        {t.add}
+      </button>
+      <button onClick={p.cancelAdd} style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#5b7280', fontSize: 12.5, padding: '8px 12px', borderRadius: 8, cursor: 'pointer' }}>
+        {t.cancel}
+      </button>
+    </div>
+  )
+  const dashedBtn = (label: string, onClick: () => void, big: boolean) => (
+    <button className="rp-upload" onClick={onClick} style={{ border: '1px dashed #C3D2DC', background: 'none', color: '#7e93a0', fontSize: big ? 13 : 12, fontWeight: 600, padding: big ? 15 : '6px 10px', borderRadius: big ? 11 : 7, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: big ? 7 : 6 }}>
+      <IconPlus size={big ? 15 : 13} width={2.4} />
+      {label}
+    </button>
+  )
+
+  if (loading) {
+    return (
+      <div style={{ maxWidth: 1120, margin: '0 auto', animation: 'rpFadeUp .25s ease' }}>
+        <div style={{ marginBottom: 20 }}>
+          <h1 style={{ fontSize: 25, fontWeight: 700, margin: 0 }}>{t.navLocations}</h1>
+          <p style={{ color: '#5E7686', fontSize: 14, margin: '5px 0 0' }}>{t.locationsSub}</p>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {Array.from({ length: 2 }).map((_, i) => (
+            <div key={i} style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: 22 }}>
+              <span className="rp-skel" style={{ display: 'block', height: 18, width: '40%', marginBottom: 16 }} />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 14 }}>
+                {Array.from({ length: 3 }).map((_, j) => (
+                  <span key={j} className="rp-skel" style={{ height: 110, borderRadius: 11 }} />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div style={{ maxWidth: 1120, margin: '0 auto', animation: 'rpFadeUp .25s ease' }}>
+      <div style={{ marginBottom: 20 }}>
+        <h1 style={{ fontSize: 25, fontWeight: 700, margin: 0 }}>{t.navLocations}</h1>
+        <p style={{ color: '#5E7686', fontSize: 14, margin: '5px 0 0' }}>{t.locationsSub}</p>
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        {sitesView.map((site) => (
+          <div key={site.id} style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, overflow: 'hidden' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '18px 22px', borderBottom: '1px solid #EEF2F5' }}>
+              <span style={{ width: 42, height: 42, borderRadius: 11, background: '#E9F6FC', color: accentDark, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <IconBuilding />
+              </span>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 16.5, fontWeight: 700 }}>{site.name}</div>
+                <div style={{ fontSize: 12.5, color: '#7e93a0' }}>{site.meta}</div>
+              </div>
+              <div style={{ textAlign: 'end' }}>
+                <div style={{ fontSize: 20, fontWeight: 700, color: '#1c3a4a' }}>{site.count}</div>
+                <div style={{ fontSize: 11.5, color: '#93a6b1' }}>{t.items}</div>
+              </div>
+            </div>
+
+            <div style={{ padding: '18px 22px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 14 }}>
+              {site.zones.map((zn) => {
+                const addingShelf = add.level === 'shelf' && add.siteId === site.id && add.zoneKey === zn.key
+                return (
+                  <div key={zn.key} style={{ border: '1px solid #EDF1F4', borderRadius: 11, padding: '15px 16px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 11 }}>
+                      <span style={{ fontSize: 14, fontWeight: 600, color: '#1c3a4a' }}>{zn.name}</span>
+                      <span style={{ fontSize: 11.5, fontWeight: 600, color: '#6c8392', background: '#F1F5F7', padding: '3px 9px', borderRadius: 999 }}>{zn.count}</span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                      {zn.shelves.map((u) => {
+                        const tb = typeBadge(u.tempType)
+                        return (
+                          <div key={u.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5, color: '#5b7280', padding: '6px 10px', background: '#F8FAFB', borderRadius: 7 }}>
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                              <span style={{ width: 6, height: 6, borderRadius: 2, background: u.count > 0 ? accent : '#cdd9e0', flexShrink: 0 }} />
+                              <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{u.name}</span>
+                              <span style={{ fontSize: 10, fontWeight: 600, padding: '2px 7px', borderRadius: 999, background: tb.bg, color: tb.color, whiteSpace: 'nowrap', flexShrink: 0 }}>{u.typeLabel}</span>
+                            </span>
+                            <span style={{ fontWeight: 600, color: '#1c3a4a', flexShrink: 0 }}>{u.count}</span>
+                          </div>
+                        )
+                      })}
+                      {addingShelf ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: 8, background: '#F4FBFE', border: '1px solid #cdeaf7', borderRadius: 8 }}>
+                          {addInput(t.unitPlaceholder, 34)}
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            {(['dry', 'temp'] as const).map((tp) => {
+                              const active = state.addType === tp
+                              return (
+                                <button key={tp} onClick={() => p.setAddType(tp)} style={{ border: active ? `1px solid ${accent}` : '1px solid #E2E9EE', background: active ? 'rgba(0,174,239,0.10)' : '#fff', color: active ? accentDark : '#5b7280', fontWeight: 600, fontSize: 11.5, padding: '6px 11px', borderRadius: 8, cursor: 'pointer' }}>
+                                  {tp === 'dry' ? t.locTypeDry : t.locTypeTemp}
+                                </button>
+                              )
+                            })}
+                          </div>
+                          {addActions}
+                        </div>
+                      ) : (
+                        canManage && dashedBtn(t.addShelf, () => p.startAdd('shelf', site.id, zn.key), false)
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+
+              {add.level === 'zone' && add.siteId === site.id ? (
+                <div style={{ border: '1px solid #cdeaf7', background: '#F4FBFE', borderRadius: 11, padding: '15px 16px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {addInput(t.zonePlaceholder, 36)}
+                  {addActions}
+                </div>
+              ) : (
+                canManage && dashedBtn(t.addZone, () => p.startAdd('zone', site.id, null), true)
+              )}
+            </div>
+          </div>
+        ))}
+
+        {add.level === 'site' ? (
+          <div style={{ background: '#F4FBFE', border: '1px solid #cdeaf7', borderRadius: 14, padding: '16px 22px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <input value={state.addVal} onChange={(e) => p.setAddVal(e.target.value)} onKeyDown={onAddKey} placeholder={t.siteName} autoFocus style={{ flex: 2, minWidth: 180, height: 40, border: '1px solid #E2E9EE', borderRadius: 9, padding: '0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', outline: 'none' }} />
+              {liveLoc && (
+                <>
+                  <input value={siteCity} onChange={(e) => setSiteCity(e.target.value)} onKeyDown={onAddKey} placeholder={t.city} style={{ flex: 1, minWidth: 130, height: 40, border: '1px solid #E2E9EE', borderRadius: 9, padding: '0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', outline: 'none' }} />
+                  <input value={siteFeatures} onChange={(e) => setSiteFeatures(e.target.value)} onKeyDown={onAddKey} placeholder={ar ? 'الميزات (اختياري)' : 'Features (optional)'} style={{ flex: 2, minWidth: 180, height: 40, border: '1px solid #E2E9EE', borderRadius: 9, padding: '0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', outline: 'none' }} />
+                </>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+              <button onClick={commit} disabled={busy} style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 13.5, padding: '10px 18px', borderRadius: 9, cursor: busy ? 'wait' : 'pointer', opacity: busy ? 0.7 : 1, display: 'inline-flex', alignItems: 'center', gap: 7 }}>{busy && <Spinner size={14} />}{t.add}</button>
+              <button onClick={p.cancelAdd} style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#5b7280', fontSize: 13.5, padding: '10px 16px', borderRadius: 9, cursor: 'pointer' }}>{t.cancel}</button>
+            </div>
+          </div>
+        ) : (
+          canManage && dashedBtn(t.addSite, () => { setSiteCity(''); setSiteFeatures(''); p.startAdd('site', null, null) }, true)
+        )}
+      </div>
+
+      {portableView.length > 0 && (
+        <>
+          <div style={{ margin: '30px 0 16px' }}>
+            <h2 style={{ fontSize: 18, fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ width: 30, height: 30, borderRadius: 8, background: '#EFE8FA', color: '#6A4BA8', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                <IconPortable size={17} stroke="#6A4BA8" width={1.9} />
+              </span>
+              {t.portableTitle}
+            </h2>
+            <p style={{ color: '#5E7686', fontSize: 13.5, margin: '6px 0 0 40px' }}>{t.portableSub}</p>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 16 }}>
+            {portableView.map((pu) => {
+              const tb = typeBadge(pu.tempType)
+              return (
+                <div
+                  key={pu.id}
+                  className="rp-portable"
+                  onClick={() => {
+                    p.patch({ storageFilter: 'portable', locFilter: 'all', query: pu.query })
+                    p.go('catalog')
+                  }}
+                  style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, overflow: 'hidden', cursor: 'pointer' }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '16px 18px', borderBottom: '1px solid #EEF2F5', background: 'linear-gradient(135deg, #F5F1FC, #FBFAFE)' }}>
+                    <span style={{ width: 38, height: 38, borderRadius: 10, background: '#EFE8FA', color: '#6A4BA8', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                      <IconPortable stroke="#6A4BA8" width={1.8} />
+                    </span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: '#6A4BA8', letterSpacing: '.3px' }}>{pu.tag}</div>
+                      <div style={{ fontSize: 12.5, color: '#5b7280', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{pu.name}</div>
+                    </div>
+                  </div>
+                  <div style={{ padding: '15px 18px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 600, padding: '4px 10px', borderRadius: 999, background: tb.bg, color: tb.color }}>{pu.typeLabel}</span>
+                      <span style={{ textAlign: 'end' }}>
+                        <span style={{ fontSize: 18, fontWeight: 700, color: '#1c3a4a' }}>{pu.count}</span> <span style={{ fontSize: 11.5, color: '#93a6b1' }}>{t.items}</span>
+                      </span>
+                    </div>
+                    {pu.size && <div style={{ fontSize: 11, color: '#aab9c2', marginBottom: 12 }}>{pu.size}</div>}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 7, padding: 9, background: '#F6F4FB', borderRadius: 9, color: '#6A4BA8', fontSize: 12.5, fontWeight: 600 }}>
+                      {t.viewInventory}
+                      <span style={{ fontSize: 15 }}>{chevron}</span>
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}

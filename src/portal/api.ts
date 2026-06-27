@@ -1,0 +1,836 @@
+// ============================================================================
+// API client — Royal Protocol IMS backend (Odoo)
+// BASE_URL comes from VITE_API_BASE_URL; when empty the app uses the demo flow.
+// In dev, requests go to relative paths and Vite proxies them to the backend
+// (same-origin → no CORS, and the session cookie is preserved).
+// ============================================================================
+import type { RoleKey } from './data'
+
+export const BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '')
+
+/** True when a backend base URL is configured — drives real auth vs. demo OTP. */
+export const API_ENABLED = BASE_URL.length > 0
+
+// Dev: hit relative paths (Vite proxy). Prod build: hit the absolute backend URL.
+const PREFIX = import.meta.env.DEV ? '' : BASE_URL
+
+export interface ApiResult<T = unknown> {
+  ok: boolean
+  status: number
+  data?: T
+  error?: string
+}
+
+// Backend envelope: { status: 'success' | 'error', message, data, code }
+interface Envelope {
+  status?: string
+  message?: string
+  data?: unknown
+  code?: number
+}
+
+async function post<T>(path: string, body: unknown, token?: string): Promise<ApiResult<T>> {
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' }
+    if (token) headers.Authorization = token
+    const res = await fetch(`${PREFIX}${path}`, {
+      method: 'POST',
+      headers,
+      credentials: 'include', // send/receive the Odoo session cookie
+      body: JSON.stringify(body),
+    })
+
+    let parsed: unknown = null
+    const text = await res.text()
+    if (text) {
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        parsed = text
+      }
+    }
+
+    const env = (parsed && typeof parsed === 'object' ? parsed : {}) as Envelope
+    const envOk = env.status === 'success' && (env.code == null || env.code < 400)
+
+    if (!res.ok || (env.status && !envOk)) {
+      return { ok: false, status: env.code ?? res.status, error: env.message || `HTTP ${res.status}` }
+    }
+    // unwrap the envelope's inner payload when present
+    return { ok: true, status: env.code ?? res.status, data: (env.status ? env.data : parsed) as T }
+  } catch (e) {
+    // network failure / CORS / DNS — no HTTP response reached us
+    return { ok: false, status: 0, error: e instanceof Error ? e.message : 'Network error' }
+  }
+}
+
+// ---- endpoints -------------------------------------------------------------
+export interface OtpRequestData {
+  otp?: string // staging returns the code directly; absent in production
+  expires_in?: number
+}
+
+export interface VerifyData {
+  user_id: number
+  name: string
+  email: string
+  position: string
+  position_label?: string
+  company_name?: string
+  session_token: string
+  refresh_token?: string
+  expires_at?: string
+}
+
+export function requestLoginOtp(email: string): Promise<ApiResult<OtpRequestData>> {
+  return post('/inventory/request-login-otp', { email })
+}
+
+export function verifyLoginOtp(email: string, otp: string): Promise<ApiResult<VerifyData>> {
+  return post('/inventory/verify-login-otp', { email, otp })
+}
+
+export interface DashboardSummary {
+  total_inventory: number
+  warehouse_inventory: number
+  portable_inventory: number
+  number_of_warehouses: number
+  number_of_portable_storage: number
+  pending_requests: number
+}
+
+export interface DashboardActivity {
+  request_id?: number
+  description?: string
+  item_name?: string
+  type?: string
+  status?: string
+  date?: string
+}
+
+export interface DashboardData {
+  user?: { name: string; position?: string; position_label?: string }
+  company?: { id: number; name: string }
+  summary: DashboardSummary
+  storage_split: { warehouse: number; portable: number; total: number }
+  inventory_by_category: { category_id: number; category: string; count: number }[]
+  requests_by_status: { pending_approval: number; approved: number; fulfilled: number; rejected: number }
+  ready_to_fulfil: DashboardActivity[]
+  recent_activity: DashboardActivity[]
+}
+
+export function getDashboard(token: string): Promise<ApiResult<DashboardData>> {
+  return post('/inventory/dashboard', {}, token)
+}
+
+// ---- catalog ---------------------------------------------------------------
+export interface CatalogParams {
+  page?: number
+  page_size?: number
+  search?: string
+  storage?: string
+  city_id?: number
+  location_id?: number
+  shelf_id?: number
+  category_id?: number
+}
+
+export function getCatalog(token: string, params: CatalogParams): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/catalog', params, token)
+}
+
+// ---- categories ------------------------------------------------------------
+export interface Category {
+  id: string
+  name: string
+  trackExpiry: boolean
+}
+export function getCategories(token: string): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/categories', {}, token)
+}
+export function createCategory(token: string, body: { name: string; track_expiry: boolean }): Promise<ApiResult<unknown>> {
+  return post('/inventory/categories/create', body, token)
+}
+export function normalizeCategories(data: unknown): Category[] | null {
+  if (!data || typeof data !== 'object') return null
+  const list = (data as Record<string, unknown>).categories
+  if (!Array.isArray(list)) return null
+  return list.map((raw) => {
+    const r = (raw || {}) as Record<string, unknown>
+    return {
+      id: str(pick(r, ['id'])),
+      name: str(pick(r, ['name', 'display_name'])) || '—',
+      trackExpiry: !!(r.track_expiry ?? r.tracks_expiry),
+    }
+  })
+}
+
+export function getCatalogItem(token: string, itemId: string | number): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/catalog/item', { item_id: Number(itemId) }, token)
+}
+
+// ---- flow lists (inbound / outbound / transfers share this contract) -------
+export interface FlowListParams {
+  page?: number
+  page_size?: number
+  status?: string
+  search?: string
+}
+export interface FlowRowData {
+  id: string
+  reference: string
+  product: string
+  productDetail: string
+  requestedBy: string
+  detail: string
+  storage: string
+  qty: number
+  statusValue: string
+  statusLabel: string
+  date: string
+}
+export interface FlowListPage {
+  counts: { total: number; pending: number; approved: number; fulfilled: number; rejected: number }
+  rows: FlowRowData[]
+  page: number
+  pageSize: number
+  total: number
+  totalPages: number
+}
+
+export function getInbound(token: string, params: FlowListParams): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/inbound', params, token)
+}
+
+export function getOutbound(token: string, params: FlowListParams): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/outbound', params, token)
+}
+
+export function getTransfers(token: string, params: FlowListParams): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/transfer', params, token)
+}
+
+// ---- transfer create (move stock between shelves) --------------------------
+export interface TransferCreateBody {
+  item_id: number
+  from_shelf_id: number
+  to_shelf_id: number
+  quantity: number
+  note?: string
+}
+export function createTransfer(token: string, body: TransferCreateBody): Promise<ApiResult<unknown>> {
+  return post('/inventory/transfer/create', body, token)
+}
+
+// ---- reports + shared filter options ---------------------------------------
+export interface FilterOption {
+  id: string
+  label: string
+}
+export interface CatalogFilters {
+  cities: FilterOption[]
+  categories: FilterOption[]
+  storage: FilterOption[]
+  locations: FilterOption[]
+}
+export function getCatalogFilters(token: string): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/catalog/filters', {}, token)
+}
+export function normalizeFilters(data: unknown): CatalogFilters | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  const opt = (arr: unknown, valKey = 'id'): FilterOption[] =>
+    Array.isArray(arr)
+      ? arr
+          .map((raw) => {
+            const r = (raw || {}) as Record<string, unknown>
+            return { id: str(pick(r, [valKey, 'value', 'id'])), label: str(pick(r, ['name', 'label'])) || '—' }
+          })
+          .filter((o) => o.id)
+      : []
+  return {
+    cities: opt(d.cities),
+    categories: opt(d.categories),
+    storage: opt(d.storage, 'value'),
+    locations: opt(d.locations),
+  }
+}
+
+export interface ReportParams {
+  dataset: string
+  city_id?: number
+  storage?: string
+  category_id?: number
+  status?: string
+  location_id?: number
+}
+export interface ReportColumn {
+  key: string
+  label: string
+}
+export interface ReportData {
+  columns: ReportColumn[]
+  headers: string[]
+  rows: string[][]
+  count: number
+}
+export function getReport(token: string, params: ReportParams): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/reports', params, token)
+}
+
+// Returns the backend-generated CSV as a Blob (the endpoint streams text/csv directly).
+export async function exportReport(
+  token: string,
+  params: ReportParams,
+): Promise<{ ok: boolean; blob?: Blob; filename?: string; error?: string }> {
+  try {
+    const res = await fetch(`${PREFIX}/inventory/reports/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/csv', Authorization: token },
+      credentials: 'include',
+      body: JSON.stringify(params),
+    })
+    const ct = res.headers.get('content-type') || ''
+    if (!res.ok || !/csv|octet-stream|excel|spreadsheet/i.test(ct)) {
+      // backend returned an error envelope instead of a file
+      const text = await res.text()
+      let msg = `HTTP ${res.status}`
+      try {
+        const j = JSON.parse(text)
+        msg = (j && (j.message || j.error)) || msg
+      } catch {
+        /* not JSON */
+      }
+      return { ok: false, error: msg }
+    }
+    const cd = res.headers.get('content-disposition') || ''
+    const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd)
+    const filename = m ? decodeURIComponent(m[1]) : ''
+    return { ok: true, blob: await res.blob(), filename }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'Network error' }
+  }
+}
+export function normalizeReport(data: unknown): ReportData | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  const cols = Array.isArray(d.columns) ? d.columns : []
+  const columns: ReportColumn[] = cols.map((raw) => {
+    const r = (raw || {}) as Record<string, unknown>
+    const key = str(pick(r, ['key', 'field']))
+    return { key, label: str(pick(r, ['label', 'name'])) || key }
+  })
+  const rawRows = Array.isArray(d.rows) ? d.rows : []
+  const rows: string[][] = rawRows.map((raw) => {
+    const r = (raw || {}) as Record<string, unknown>
+    return columns.map((c) => str(r[c.key]))
+  })
+  return { columns, headers: columns.map((c) => c.label), rows, count: Number(pick(d, ['count', 'total']) ?? rows.length) || rows.length }
+}
+
+// ---- audit trail -----------------------------------------------------------
+export interface AuditParams {
+  page?: number
+  page_size?: number
+  event_type?: string // request | approval | movement | rejection (omit for all)
+}
+export interface AuditRowData {
+  id: string
+  time: string
+  actor: string
+  initials: string
+  action: string
+  type: string
+  typeLabel: string
+  reference: string
+}
+export interface AuditPage {
+  rows: AuditRowData[]
+  page: number
+  pageSize: number
+  total: number
+  totalPages: number
+}
+export function getAudit(token: string, params: AuditParams): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/audit', params, token)
+}
+export function normalizeAudit(data: unknown): AuditPage | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  const list = (d.entries || d.records || d.items) as unknown
+  if (!Array.isArray(list)) return null
+  const rows: AuditRowData[] = list.map((raw) => {
+    const r = (raw || {}) as Record<string, unknown>
+    return {
+      id: str(pick(r, ['id', 'reference'])),
+      time: str(pick(r, ['time', 'date', 'created'])),
+      actor: str(pick(r, ['actor', 'user', 'created_by'])) || '—',
+      initials: str(pick(r, ['actor_initials', 'initials'])),
+      action: str(pick(r, ['action', 'description', 'detail'])),
+      type: str(pick(r, ['type', 'event_type', 'kind'])),
+      typeLabel: str(pick(r, ['type_label', 'type'])),
+      reference: str(pick(r, ['reference', 'ref'])),
+    }
+  })
+  const pg = (d.pagination && typeof d.pagination === 'object' ? d.pagination : d) as Record<string, unknown>
+  const pageSize = Number(pick(pg, ['page_size', 'pageSize', 'limit']) ?? rows.length) || rows.length || 20
+  const total = Number(pick(pg, ['total', 'total_count', 'count']) ?? rows.length) || rows.length
+  return {
+    rows,
+    page: Number(pick(pg, ['page', 'current_page']) ?? 1) || 1,
+    pageSize,
+    total,
+    totalPages: Number(pick(pg, ['total_pages', 'pages', 'page_count']) ?? Math.max(1, Math.ceil(total / (pageSize || 1)))) || 1,
+  }
+}
+
+// ---- request actions (inbound + outbound share these) ----------------------
+export function rejectRequest(token: string, requestId: number): Promise<ApiResult> {
+  return post('/inventory/requests/reject', { request_id: requestId }, token)
+}
+export function fulfillRequest(token: string, requestId: number): Promise<ApiResult> {
+  return post('/inventory/requests/fulfill', { request_id: requestId }, token)
+}
+
+// ---- inbound create (check-in) ---------------------------------------------
+export interface InboundCreateBody {
+  // new product
+  product_name?: string
+  product_category_id?: number
+  serial_number?: string
+  color?: string
+  photos?: string[]
+  // existing product
+  item_id?: number
+  // common
+  quantity: number
+  // destination — a warehouse shelf OR a portable storage unit.
+  // storage_type tells the backend which to read (defaults to warehouse otherwise).
+  storage_type?: 'warehouse' | 'portable'
+  shelf_id?: number
+  portable_storage_id?: number
+  // required when the category tracks expiry
+  lot_number?: string
+  lot_expiry?: string
+}
+export function createInbound(token: string, body: InboundCreateBody): Promise<ApiResult<unknown>> {
+  return post('/inventory/inbound/create', body, token)
+}
+
+// ---- outbound create (check-out) -------------------------------------------
+export interface OutboundCreateBody {
+  item_id: number
+  quantity: number
+  lot_id?: number // required for expiry-tracked items (which batch to pull)
+}
+export function createOutbound(token: string, body: OutboundCreateBody): Promise<ApiResult<unknown>> {
+  return post('/inventory/outbound/create', body, token)
+}
+
+// ---- locations -------------------------------------------------------------
+export interface LocShelf {
+  id: string
+  name: string
+  type: string
+  typeLabel: string
+  itemCount: number
+}
+export interface LocZone {
+  id: string
+  name: string
+  itemCount: number
+  shelves: LocShelf[]
+}
+export interface LocSite {
+  id: string
+  name: string
+  features: string
+  city: string
+  displayName: string
+  zoneCount: number
+  itemCount: number
+  zones: LocZone[]
+}
+export interface LocPortable {
+  id: string
+  tag: string
+  name: string
+  type: string
+  typeLabel: string
+  itemCount: number
+  city: string
+  size: string
+}
+export interface LocationsData {
+  warehouses: LocSite[]
+  portable: LocPortable[]
+}
+
+export function getLocations(token: string): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/locations', {}, token)
+}
+export function createSite(token: string, body: { name: string; features: string; city: string }): Promise<ApiResult<unknown>> {
+  return post('/inventory/locations/site/create', body, token)
+}
+export function createZone(token: string, body: { site_id: number; name: string }): Promise<ApiResult<unknown>> {
+  return post('/inventory/locations/zone/create', body, token)
+}
+export function createShelf(token: string, body: { zone_id: number; name: string; type: string }): Promise<ApiResult<unknown>> {
+  // backend expects `shelf_type` with 'dry' | 'temperature_controlled'
+  const shelf_type = body.type === 'dry' ? 'dry' : 'temperature_controlled'
+  return post('/inventory/locations/shelf/create', { zone_id: body.zone_id, name: body.name, shelf_type }, token)
+}
+
+export function normalizeLocations(data: unknown): LocationsData | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  const wh = (d.warehouses || d.sites) as unknown
+  if (!Array.isArray(wh)) return null
+  const warehouses: LocSite[] = wh.map((raw) => {
+    const s = (raw || {}) as Record<string, unknown>
+    const zones = Array.isArray(s.zones) ? s.zones : []
+    return {
+      id: str(pick(s, ['id'])),
+      name: str(pick(s, ['name', 'display_name'])) || '—',
+      features: str(pick(s, ['features', 'meta'])),
+      city: str(pick(s, ['city', 'city_name'])),
+      displayName: str(pick(s, ['display_name', 'name'])),
+      zoneCount: Number(pick(s, ['zone_count']) ?? zones.length) || 0,
+      itemCount: Number(pick(s, ['item_count', 'count']) ?? 0) || 0,
+      zones: zones.map((zr) => {
+        const z = (zr || {}) as Record<string, unknown>
+        const shelves = Array.isArray(z.shelves) ? z.shelves : []
+        return {
+          id: str(pick(z, ['id'])),
+          name: str(pick(z, ['name'])) || '—',
+          itemCount: Number(pick(z, ['item_count', 'count']) ?? 0) || 0,
+          shelves: shelves.map((hr) => {
+            const h = (hr || {}) as Record<string, unknown>
+            return {
+              id: str(pick(h, ['id'])),
+              name: str(pick(h, ['name'])) || '—',
+              type: str(pick(h, ['type'])) || 'dry',
+              typeLabel: str(pick(h, ['type_label', 'type'])),
+              itemCount: Number(pick(h, ['item_count', 'count']) ?? 0) || 0,
+            }
+          }),
+        }
+      }),
+    }
+  })
+  const ptRaw = Array.isArray(d.portable_storage) ? d.portable_storage : Array.isArray(d.portable) ? d.portable : []
+  const portable: LocPortable[] = ptRaw.map((raw) => {
+    const u = (raw || {}) as Record<string, unknown>
+    return {
+      id: str(pick(u, ['id'])),
+      tag: str(pick(u, ['tag', 'code', 'reference', 'name'])),
+      name: str(pick(u, ['name', 'display_name', 'tag'])),
+      type: str(pick(u, ['type'])) || 'dry',
+      typeLabel: str(pick(u, ['type_label', 'type'])),
+      itemCount: Number(pick(u, ['item_count', 'count']) ?? 0) || 0,
+      city: str(pick(u, ['city', 'city_name'])),
+      size: str(pick(u, ['size', 'size_label'])),
+    }
+  })
+  return { warehouses, portable }
+}
+
+export function normalizeFlowList(data: unknown): FlowListPage | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  const list = (d.requests || d.items || d.records) as unknown
+  if (!Array.isArray(list)) return null
+  const rows: FlowRowData[] = list.map((raw) => {
+    const r = (raw || {}) as Record<string, unknown>
+    const so = (r.status && typeof r.status === 'object' ? r.status : {}) as Record<string, unknown>
+    return {
+      id: str(pick(r, ['id'])),
+      reference: str(pick(r, ['reference', 'ref', 'name', 'id'])),
+      product: str(pick(r, ['product', 'product_name', 'name'])) || '—',
+      productDetail: str(pick(r, ['product_detail', 'detail'])),
+      requestedBy: str(pick(r, ['requested_by', 'requester', 'created_by'])),
+      detail: str(pick(r, ['route', 'store_at', 'from_location', 'to_location', 'location'])),
+      storage: str(pick(r, ['storage', 'storage_type'])),
+      qty: Number(pick(r, ['req_qty', 'qty', 'quantity']) ?? 0) || 0,
+      statusValue: str(so.value) || str(r.status),
+      statusLabel: str(so.label) || str(so.value) || str(r.status),
+      date: str(pick(r, ['date', 'created', 'createdAt'])),
+    }
+  })
+  const counts = (d.counts && typeof d.counts === 'object' ? d.counts : {}) as Record<string, unknown>
+  const pg = (d.pagination && typeof d.pagination === 'object' ? d.pagination : d) as Record<string, unknown>
+  const pageSize = Number(pick(pg, ['page_size', 'pageSize', 'limit']) ?? rows.length) || rows.length || 20
+  const total = Number(pick(pg, ['total', 'total_count', 'count']) ?? rows.length) || rows.length
+  return {
+    counts: {
+      total: Number(counts.total ?? total) || 0,
+      pending: Number(counts.pending ?? 0) || 0,
+      approved: Number(counts.approved ?? 0) || 0,
+      fulfilled: Number(counts.fulfilled ?? 0) || 0,
+      rejected: Number(counts.rejected ?? 0) || 0,
+    },
+    rows,
+    page: Number(pick(pg, ['page', 'current_page']) ?? 1) || 1,
+    pageSize,
+    total,
+    totalPages: Number(pick(pg, ['total_pages', 'pages', 'page_count']) ?? Math.max(1, Math.ceil(total / (pageSize || 1)))) || 1,
+  }
+}
+
+export interface ItemLot {
+  id: string
+  code: string
+  qty: number
+  expiry: string
+  received: string
+}
+export interface ItemActivity {
+  type: string
+  status: string
+  qty: number
+  date: string
+}
+export interface ItemDetail {
+  id: string
+  code: string
+  name: string
+  photos: string[]
+  description: string
+  category: string
+  statusValue: string
+  statusLabel: string
+  qty: number
+  uom: string
+  assetType: string
+  storage: string
+  location: string
+  city: string
+  custodian: string
+  lastMovement: string
+  shelfId: string
+  trackExpiry: boolean
+  lots: ItemLot[]
+  activity: ItemActivity[]
+}
+
+// Tolerant normaliser — the backend field names aren't finalised on staging yet,
+// so we read the most likely keys and degrade gracefully.
+export interface CatalogItem {
+  id: string
+  name: string
+  code: string
+  category: string
+  categoryId: string
+  city: string
+  location: string
+  storage: string
+  qty: number
+  uom: string
+  status: string
+  trackExpiry: boolean
+}
+export interface CatalogPage {
+  items: CatalogItem[]
+  page: number
+  pageSize: number
+  total: number
+  totalPages: number
+}
+
+// Coerce any value (string / number / false / {name|label} object) to a display string.
+function str(v: unknown): string {
+  if (v == null || v === false) return ''
+  if (typeof v === 'object') {
+    const o = v as Record<string, unknown>
+    return str(o.name ?? o.label ?? o.display_name ?? o.value ?? '')
+  }
+  return String(v)
+}
+function pick(o: Record<string, unknown>, keys: string[]): unknown {
+  for (const k of keys) if (o[k] != null && o[k] !== false) return o[k]
+  return undefined
+}
+
+export function normalizeCatalog(data: unknown): CatalogPage | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  const list = (d.items || d.records || d.results || d.products) as unknown
+  if (!Array.isArray(list)) return null
+  const items: CatalogItem[] = list.map((raw) => {
+    const r = (raw || {}) as Record<string, unknown>
+    return {
+      id: str(pick(r, ['id', 'product_id', 'reference', 'code'])),
+      name: str(pick(r, ['name', 'product_name', 'display_name'])) || '—',
+      code: str(pick(r, ['reference', 'code', 'ref', 'default_code', 'id'])),
+      category: str(pick(r, ['category', 'category_name', 'categ'])),
+      categoryId: str((r.category && typeof r.category === 'object' ? (r.category as Record<string, unknown>).id : pick(r, ['category_id', 'categ_id']))),
+      city: str(pick(r, ['city', 'city_name'])),
+      location: str(pick(r, ['location', 'location_name', 'shelf', 'shelf_name'])),
+      storage: str(pick(r, ['storage', 'storage_type'])),
+      qty: Number(pick(r, ['qty_on_hand', 'qty', 'quantity', 'on_hand', 'available']) ?? 0) || 0,
+      uom: str(pick(r, ['uom', 'unit', 'uom_name'])),
+      status: str(pick(r, ['status', 'state'])),
+      trackExpiry: !!(r.track_expiry ?? r.tracks_expiry),
+    }
+  })
+  // pagination may be nested under `pagination` or live at the top level
+  const pg = (d.pagination && typeof d.pagination === 'object' ? d.pagination : d) as Record<string, unknown>
+  const page = Number(pick(pg, ['page', 'current_page']) ?? 1) || 1
+  const pageSize = Number(pick(pg, ['page_size', 'pageSize', 'limit']) ?? items.length) || items.length || 20
+  const total = Number(pick(pg, ['total', 'total_count', 'count']) ?? items.length) || items.length
+  const totalPages = Number(pick(pg, ['total_pages', 'pages', 'page_count']) ?? Math.max(1, Math.ceil(total / (pageSize || 1)))) || 1
+  return { items, page, pageSize, total, totalPages }
+}
+
+// Photos may arrive as data-URLs, http(s)/relative URLs, bare base64, or {url|image} objects.
+function photoSrc(el: unknown): string {
+  if (!el) return ''
+  if (typeof el === 'string') {
+    if (/^(data:|https?:|\/)/i.test(el)) return el
+    return `data:image/png;base64,${el}` // bare base64 — browsers sniff the real type
+  }
+  if (typeof el === 'object') {
+    const o = el as Record<string, unknown>
+    return photoSrc(o.url ?? o.image ?? o.src ?? o.image_url ?? o.data ?? o.thumbnail ?? '')
+  }
+  return ''
+}
+
+export function normalizeItem(data: unknown): ItemDetail | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  if (d.id == null && d.name == null) return null
+  const status = (d.status || {}) as Record<string, unknown>
+  const assetType = (d.asset_type || {}) as Record<string, unknown>
+  const loc = (d.location || {}) as Record<string, unknown>
+  const locDisplay = str(loc.display) || [str(loc.city), str(loc.site), str(loc.zone), str(loc.shelf)].filter(Boolean).join(' · ')
+  const photos = (Array.isArray(d.photos) ? d.photos : []).map(photoSrc).filter(Boolean)
+  const lotsRaw = Array.isArray(d.lots) ? d.lots : []
+  const actRaw = Array.isArray(d.activity) ? d.activity : []
+  return {
+    id: str(pick(d, ['id', 'product_id', 'reference'])),
+    code: str(pick(d, ['reference', 'code', 'id'])),
+    name: str(pick(d, ['name', 'display_name'])) || '—',
+    photos,
+    description: str(d.description),
+    category: str(d.category),
+    statusValue: str(status.value) || str(d.status),
+    statusLabel: str(status.label) || str(status.value) || str(d.status),
+    qty: Number(pick(d, ['quantity_on_hand', 'qty_on_hand', 'qty', 'quantity']) ?? 0) || 0,
+    uom: str(pick(d, ['unit_label', 'uom', 'unit'])),
+    assetType: str(assetType.label) || str(assetType.value),
+    storage: str(d.storage),
+    location: locDisplay,
+    city: str(loc.city),
+    custodian: str(d.custodian),
+    lastMovement: str(d.last_movement),
+    shelfId: str(pick(loc, ['shelf_id', 'shelfId'])),
+    trackExpiry: !!d.track_expiry,
+    lots: lotsRaw.map((raw) => {
+      const r = (raw || {}) as Record<string, unknown>
+      return {
+        id: str(pick(r, ['id', 'lot_id'])),
+        code: str(pick(r, ['code', 'lot', 'name', 'reference', 'lot_name', 'lot_number'])),
+        qty: Number(pick(r, ['qty', 'quantity', 'qty_on_hand']) ?? 0) || 0,
+        expiry: str(pick(r, ['expiry', 'expiry_date', 'expiration', 'nearest_expiry_date'])),
+        received: str(pick(r, ['received', 'received_date', 'date', 'created'])),
+      }
+    }),
+    activity: actRaw.map((raw) => {
+      const r = (raw || {}) as Record<string, unknown>
+      return {
+        type: str(pick(r, ['type', 'kind'])),
+        status: str(pick(r, ['status', 'state'])),
+        qty: Number(pick(r, ['quantity', 'qty']) ?? 0) || 0,
+        date: str(pick(r, ['date', 'created', 'time'])),
+      }
+    }),
+  }
+}
+
+// Map a backend `position` string onto our 4-tier role model.
+export function roleFromPosition(position: unknown): RoleKey | null {
+  const raw = (position ?? '').toString().toLowerCase()
+  if (!raw) return null
+  if (raw.includes('admin') || raw.includes('مدير')) return 'admin'
+  if (raw.includes('super') || raw.includes('مشرف')) return 'supervisor'
+  if (raw.includes('officer') || raw.includes('أمين') || raw.includes('امين')) return 'officer'
+  if (raw.includes('view') || raw.includes('مطّلع') || raw.includes('مطلع')) return 'viewer'
+  return null
+}
+export function mapRole(data: VerifyData | undefined): RoleKey | null {
+  return roleFromPosition(data?.position)
+}
+
+// ---- users -----------------------------------------------------------------
+export interface RemoteUser {
+  id: string
+  name: string
+  email: string
+  mobile: string
+  role: RoleKey | null
+  positionLabel: string
+  status: string
+  initials: string
+}
+export function getUsers(token: string): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/users', {}, token)
+}
+export interface UserCreateBody {
+  name: string
+  email: string
+  position: string
+  phone: string // full international form, e.g. "966500000000"
+  country_code: string // "966"
+  number: string // local part, e.g. "500000000"
+}
+export function createUser(token: string, body: UserCreateBody): Promise<ApiResult<unknown>> {
+  return post('/inventory/users/create', body, token)
+}
+export interface UserUpdateBody {
+  user_id: number
+  name: string
+  position: string
+  email: string
+  phone: string // full international form, e.g. "966500000000"
+}
+export function updateUser(token: string, body: UserUpdateBody): Promise<ApiResult<unknown>> {
+  return post('/inventory/users/update', body, token)
+}
+export function setUserActive(token: string, userId: number, active: boolean): Promise<ApiResult<unknown>> {
+  return post('/inventory/users/set-active', { user_id: userId, active }, token)
+}
+export function normalizeUsers(data: unknown): RemoteUser[] | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  const list = (d.users || d.records || d.items || (Array.isArray(d) ? d : null)) as unknown
+  if (!Array.isArray(list)) return null
+  return list.map((raw) => {
+    const r = (raw || {}) as Record<string, unknown>
+    const name = str(pick(r, ['name', 'display_name', 'full_name'])) || '—'
+    const position = pick(r, ['position', 'role', 'position_label', 'job_title'])
+    const initials =
+      str(pick(r, ['initials'])) ||
+      name
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((w) => w[0])
+        .join('')
+        .toUpperCase()
+    const activeFlag = r.active ?? r.is_active
+    const statusStr = str(pick(r, ['status', 'state']))
+    const status =
+      activeFlag === false ? 'inactive' : activeFlag === true ? 'active' : statusStr || 'active'
+    return {
+      id: str(pick(r, ['id', 'user_id', 'partner_id'])),
+      name,
+      email: str(pick(r, ['email', 'login', 'work_email'])),
+      mobile: str(pick(r, ['mobile', 'phone', 'mobile_number', 'phone_number'])),
+      role: roleFromPosition(position),
+      positionLabel: str(pick(r, ['position_label', 'position', 'role_label', 'role'])),
+      status,
+      initials: initials || '—',
+    }
+  })
+}

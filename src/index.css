@@ -1,0 +1,172 @@
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body,
+p,
+h1,
+h2,
+h3,
+h4,
+a,
+button {
+  margin: 0;
+}
+
+button,
+a,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+#root {
+  height: 100vh;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #c3d2dc;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: #9fb1bd;
+}
+
+@keyframes rpFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes rpToast {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 16px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+@keyframes rpPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.rp-skel {
+  background: #dbe3ea;
+  border-radius: 6px;
+  animation: rpPulse 1.2s ease-in-out infinite;
+}
+@keyframes rpSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.rp-spin {
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: rpSpin 0.6s linear infinite;
+  flex-shrink: 0;
+  vertical-align: -2px;
+}
+
+/* ---- hover utilities (replace the design's style-hover attribute) ---- */
+.rp-role-option {
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.08s;
+}
+.rp-role-option:hover {
+  border-color: var(--accent, #00aeef) !important;
+  box-shadow: 0 6px 22px -10px rgba(0, 174, 239, 0.45);
+  transform: translateY(-1px);
+}
+
+.rp-nav {
+  transition: background 0.12s, color 0.12s;
+}
+.rp-nav:hover {
+  color: #fff !important;
+}
+
+.rp-row {
+  transition: background 0.12s;
+}
+.rp-row:hover {
+  background: #f8fbfc;
+}
+
+.rp-attention:hover {
+  border-color: #d6e1e8 !important;
+  background: #fafcfd;
+}
+
+.rp-stat {
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.08s;
+}
+.rp-stat:hover {
+  border-color: #cfe8f5 !important;
+  box-shadow: 0 8px 24px -14px rgba(0, 174, 239, 0.5);
+  transform: translateY(-1px);
+}
+
+.rp-portable {
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.08s;
+}
+.rp-portable:hover {
+  border-color: #d6c9ec !important;
+  box-shadow: 0 12px 30px -16px rgba(11, 42, 59, 0.3);
+  transform: translateY(-2px);
+}
+
+.rp-menu-item:hover {
+  background: #f4f8fa !important;
+}
+.rp-signout:hover {
+  background: #fbf1f1 !important;
+}
+
+.rp-input:focus {
+  border-color: var(--accent, #00aeef) !important;
+  background: #fff !important;
+}
+
+.rp-upload:hover {
+  border-color: var(--accent, #00aeef) !important;
+  color: var(--accent-dark, #008fc7) !important;
+}
+
+.rp-link:hover {
+  color: var(--accent-dark, #008fc7);
+}
