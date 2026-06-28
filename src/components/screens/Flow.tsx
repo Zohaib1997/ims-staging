@@ -81,10 +81,11 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
 
   const using = liveFlow && remote !== null
 
+  // tracks the specific in-flight action as "<numId>:<kind>" so only the clicked button spins
   const [actingId, setActingId] = useState<string | null>(null)
   const doAction = async (numId: string, kind: 'reject' | 'fulfill') => {
     if (!token || actingId) return
-    setActingId(numId)
+    setActingId(`${numId}:${kind}`)
     const res = await (kind === 'reject' ? rejectRequest : fulfillRequest)(token, Number(numId))
     setActingId(null)
     if (res.ok) {
@@ -320,14 +321,23 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
                 {row.live
                   ? canAct && row.actionable && (
                       <>
-                        <button onClick={() => doAction(row.numId, 'fulfill')} disabled={actingId === row.numId} style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 12.5, padding: '7px 14px', borderRadius: 8, cursor: actingId === row.numId ? 'wait' : 'pointer', whiteSpace: 'nowrap', opacity: actingId === row.numId ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          {actingId === row.numId && <Spinner size={13} />}
-                          {t.fulfil}
-                        </button>
-                        <button onClick={() => doAction(row.numId, 'reject')} disabled={actingId === row.numId} style={{ border: '1px solid #E8D0D0', background: '#fff', color: '#C23B3B', fontWeight: 600, fontSize: 12.5, padding: '7px 12px', borderRadius: 8, cursor: actingId === row.numId ? 'wait' : 'pointer', opacity: actingId === row.numId ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          {actingId === row.numId && <Spinner size={13} />}
-                          {t.reject}
-                        </button>
+                        {(() => {
+                          const fulfilling = actingId === `${row.numId}:fulfill`
+                          const rejecting = actingId === `${row.numId}:reject`
+                          const rowBusy = fulfilling || rejecting
+                          return (
+                            <>
+                              <button onClick={() => doAction(row.numId, 'fulfill')} disabled={rowBusy} style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 12.5, padding: '7px 14px', borderRadius: 8, cursor: rowBusy ? 'wait' : 'pointer', whiteSpace: 'nowrap', opacity: rowBusy ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                {fulfilling && <Spinner size={13} />}
+                                {t.fulfil}
+                              </button>
+                              <button onClick={() => doAction(row.numId, 'reject')} disabled={rowBusy} style={{ border: '1px solid #E8D0D0', background: '#fff', color: '#C23B3B', fontWeight: 600, fontSize: 12.5, padding: '7px 12px', borderRadius: 8, cursor: rowBusy ? 'wait' : 'pointer', opacity: rowBusy ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                {rejecting && <Spinner size={13} />}
+                                {t.reject}
+                              </button>
+                            </>
+                          )
+                        })()}
                       </>
                     )
                   : (

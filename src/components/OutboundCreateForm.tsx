@@ -38,6 +38,8 @@ export default function OutboundCreateForm() {
   const [qty, setQty] = useState('1')
   const [lots, setLots] = useState<ItemLot[]>([])
   const [lotId, setLotId] = useState('')
+  const [locs, setLocs] = useState<{ id: string; label: string; qty: number }[]>([]) // where this item exists
+  const [locId, setLocId] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -53,6 +55,8 @@ export default function OutboundCreateForm() {
       setItemId(list[0]?.id ?? '')
       setLots([])
       setLotId('')
+      setLocs([])
+      setLocId('')
       setOptsLoading(false)
     })()
     return () => {
@@ -63,9 +67,9 @@ export default function OutboundCreateForm() {
   const selected = items.find((i) => i.id === itemId)
   const trackExpiry = !!selected?.trackExpiry
 
-  // load lots for the selected item when it tracks expiry
+  // load the item's detail (lots + where it's stocked) when the item changes
   useEffect(() => {
-    if (!itemId || !trackExpiry) return
+    if (!itemId) return
     let cancelled = false
     ;(async () => {
       const res = await getCatalogItem(token, itemId)
@@ -74,25 +78,42 @@ export default function OutboundCreateForm() {
       const ls = (detail?.lots || []).filter((l) => l.qty > 0)
       setLots(ls)
       setLotId(ls[0]?.id ?? '')
+      const lo = (detail?.stockByLocation || [])
+        .filter((l) => l.qty > 0)
+        .map((l) => ({ id: l.shelfId || 'unassigned', label: `${l.shelf || (ar ? 'غير محدد' : 'Unassigned')} · ${l.qty} ${t.onHand}`, qty: l.qty }))
+      setLocs(lo)
+      setLocId(lo[0]?.id ?? '')
     })()
     return () => {
       cancelled = true
     }
-  }, [itemId, trackExpiry, token])
+  }, [itemId, token, ar, t.onHand])
 
   const num = (v: string) => Math.max(0, parseInt(v, 10) || 0)
   const qtyN = num(qty)
   const selectedLot = lots.find((l) => l.id === lotId)
-  // can't pull more than what's on hand (the chosen lot's qty when expiry-tracked)
-  const maxQty = trackExpiry ? selectedLot?.qty ?? 0 : selected?.qty ?? 0
+  const selectedLoc = locs.find((l) => l.id === locId)
+  const showLocation = locs.length > 0
+  // cap by the chosen location's stock and (for tracked items) the lot — whichever is smaller
+  const locCap = selectedLoc ? selectedLoc.qty : selected?.qty
+  const lotCap = trackExpiry ? selectedLot?.qty : undefined
+  const caps = [locCap, lotCap].filter((n): n is number => typeof n === 'number')
+  const maxQty = caps.length ? Math.min(...caps) : 0
   const over = !!selected && qtyN > maxQty
-  const invalid = !itemId || qtyN < 1 || over || (trackExpiry && !lotId)
+  const invalid = !itemId || qtyN < 1 || over || (trackExpiry && !lotId) || (showLocation && !locId)
 
   const submit = async () => {
     if (invalid || busy) return
     setBusy(true)
     setError('')
-    const body = { item_id: Number(itemId), quantity: num(qty), ...(trackExpiry ? { lot_id: Number(lotId) } : {}) }
+    const body = {
+      item_id: Number(itemId),
+      quantity: num(qty),
+      // send the source shelf (like inbound) + the lot for expiry-tracked items
+      ...(locId && locId !== 'unassigned' ? { shelf_id: Number(locId) } : {}),
+      ...(trackExpiry ? { lot_id: Number(lotId) } : {}),
+    }
+    console.log('[outbound] create payload →', body) // TEMP: confirm shelf_id is sent
     const res = await createOutbound(token, body)
     setBusy(false)
     if (res.ok) {
@@ -150,10 +171,17 @@ export default function OutboundCreateForm() {
               <SearchSelect
                 ar={ar}
                 value={itemId}
-                onChange={(v) => { setItemId(v); setLots([]); setLotId('') }}
+                onChange={(v) => { setItemId(v); setLots([]); setLotId(''); setLocs([]); setLocId('') }}
                 options={items.map((i) => ({ id: i.id, label: `${i.code ? `${i.code} · ` : ''}${i.name} · ${i.qty} ${t.onHand}` }))}
               />
             </div>
+
+            {showLocation && (
+              <div>
+                <Label hint={ar ? 'من أين يُسحب' : 'pull from'}>{t.location}</Label>
+                <SearchSelect ar={ar} value={locId} onChange={setLocId} options={locs} />
+              </div>
+            )}
 
             <div style={{ width: 160 }}>
               <Label hint={selected ? `${maxQty} ${t.onHand}` : undefined}>{t.quantity}</Label>

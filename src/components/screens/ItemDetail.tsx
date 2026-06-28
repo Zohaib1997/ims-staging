@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { MON, REQSTATUS, STATUS, type ItemStatus, type RequestStatus } from '../../portal/data'
 import { getCatalogItem, normalizeItem, type ItemDetail as ItemDetailData } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
-import { IconCatalog, IconClock, IconTrash } from '../../portal/icons'
+import { IconCatalog, IconClock, IconPinSmall, IconTrash } from '../../portal/icons'
 
 function fmtDate(iso: string | null | undefined) {
   if (!iso) return '—'
@@ -99,6 +99,7 @@ interface View {
   portable: boolean
   photos: string[]
   expiry?: string
+  stockByLocation: { shelf: string; qty: number }[]
   lots: { code: string; qty: string; received: string; expiry: string; badge: { label: string; color: string; bg: string } }[]
   activity: { text: string; by: string; time: string; dot: string; ring: string; badge: { label: string; color: string; bg: string } | null }[]
 }
@@ -164,6 +165,7 @@ export default function ItemDetail() {
       last: fmtDate(remote.lastMovement),
       portable: /portab|محمول/i.test(remote.storage),
       photos: remote.photos,
+      stockByLocation: remote.stockByLocation.filter((l) => l.qty > 0).map((l) => ({ shelf: l.shelf || '—', qty: l.qty })),
       lots: remote.lots.map((b) => {
         const es = expiryState(b.expiry || null)
         return { code: b.code || '—', qty: String(b.qty), received: fmtDate(b.received), expiry: fmtDate(b.expiry), badge: es }
@@ -202,6 +204,7 @@ export default function ItemDetail() {
       custodian: ar ? itm.custAr : itm.custEn,
       last: itm.last,
       portable: false,
+      stockByLocation: [],
       photos: itm.images || [],
       expiry: itm.expiry || undefined,
       lots: (itm.batches || [])
@@ -331,6 +334,26 @@ export default function ItemDetail() {
           )}
         </div>
       </div>
+
+      {view.stockByLocation.length > 1 && (
+        <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: 22, marginTop: 24 }}>
+          <h3 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 14px' }}>{t.stockByLocation}</h3>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {view.stockByLocation.map((l, i) => (
+              <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '11px 14px', background: '#F8FAFB', border: '1px solid #EDF1F4', borderRadius: 9 }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <IconPinSmall style={{ flexShrink: 0 }} />
+                  <span style={{ fontSize: 13.5, color: '#1c3a4a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{l.shelf}</span>
+                </span>
+                <span style={{ flexShrink: 0 }}>
+                  <span style={{ fontSize: 16, fontWeight: 700, color: '#1c3a4a', fontVariantNumeric: 'tabular-nums' }}>{l.qty}</span>
+                  <span style={{ fontSize: 11.5, color: '#93a6b1', marginInlineStart: 5 }}>{view.uom}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {view.lots.length > 0 && (
         <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: 22, marginTop: 24 }}>

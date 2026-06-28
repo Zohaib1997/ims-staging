@@ -91,6 +91,10 @@ textarea::placeholder {
     transform: rotate(360deg);
   }
 }
+.rp-icon-btn:hover {
+  background: #f1f5f7;
+  border-color: #cdd9e0;
+}
 .rp-spin {
   display: inline-block;
   width: 15px;

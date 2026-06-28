@@ -208,6 +208,12 @@ export const IconTrash = ({ size = 16, stroke = 'currentColor' }: IconProps) => 
   </svg>
 )
 
+export const IconPencil = ({ size = 16, stroke = 'currentColor' }: IconProps) => (
+  <svg {...base(size, stroke, 2)}>
+    <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+  </svg>
+)
+
 export const IconTag = ({ size = 19, stroke = 'currentColor' }: IconProps) => (
   <svg {...base(size, stroke, 2)}>
     <path d="M20.6 13.4 11 3.8A2 2 0 0 0 9.6 3H4a1 1 0 0 0-1 1v5.6a2 2 0 0 0 .6 1.4l9.6 9.6a2 2 0 0 0 2.8 0l4.6-4.6a2 2 0 0 0 0-2.8z" />

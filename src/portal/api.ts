@@ -421,6 +421,7 @@ export function createInbound(token: string, body: InboundCreateBody): Promise<A
 export interface OutboundCreateBody {
   item_id: number
   quantity: number
+  shelf_id?: number // which location to pull from (when the item is in several)
   lot_id?: number // required for expiry-tracked items (which batch to pull)
 }
 export function createOutbound(token: string, body: OutboundCreateBody): Promise<ApiResult<unknown>> {
@@ -479,6 +480,28 @@ export function createShelf(token: string, body: { zone_id: number; name: string
   // backend expects `shelf_type` with 'dry' | 'temperature_controlled'
   const shelf_type = body.type === 'dry' ? 'dry' : 'temperature_controlled'
   return post('/inventory/locations/shelf/create', { zone_id: body.zone_id, name: body.name, shelf_type }, token)
+}
+
+// ---- location update / delete (only send the fields you want to change) ----
+export function updateSite(token: string, body: { site_id: number; name?: string; features?: string; city?: string }): Promise<ApiResult<unknown>> {
+  return post('/inventory/locations/site/update', body, token)
+}
+export function deleteSite(token: string, siteId: number): Promise<ApiResult<unknown>> {
+  return post('/inventory/locations/site/delete', { site_id: siteId }, token)
+}
+export function updateZone(token: string, body: { zone_id: number; name?: string; site_id?: number }): Promise<ApiResult<unknown>> {
+  return post('/inventory/locations/zone/update', body, token)
+}
+export function deleteZone(token: string, zoneId: number): Promise<ApiResult<unknown>> {
+  return post('/inventory/locations/zone/delete', { zone_id: zoneId }, token)
+}
+export function updateShelf(token: string, body: { shelf_id: number; name?: string; type?: string; zone_id?: number }): Promise<ApiResult<unknown>> {
+  // map the app's 'dry' | 'temp' onto the backend's shelf_type when a type is provided
+  const shelf_type = body.type == null ? undefined : body.type === 'dry' ? 'dry' : 'temperature_controlled'
+  return post('/inventory/locations/shelf/update', { shelf_id: body.shelf_id, name: body.name, zone_id: body.zone_id, ...(shelf_type ? { shelf_type } : {}) }, token)
+}
+export function deleteShelf(token: string, shelfId: number): Promise<ApiResult<unknown>> {
+  return post('/inventory/locations/shelf/delete', { shelf_id: shelfId }, token)
 }
 
 export function normalizeLocations(data: unknown): LocationsData | null {
@@ -610,6 +633,7 @@ export interface ItemDetail {
   shelfId: string
   trackExpiry: boolean
   lots: ItemLot[]
+  stockByLocation: { shelfId: string; shelf: string; qty: number }[]
   activity: ItemActivity[]
 }
 
@@ -706,6 +730,7 @@ export function normalizeItem(data: unknown): ItemDetail | null {
   const locDisplay = str(loc.display) || [str(loc.city), str(loc.site), str(loc.zone), str(loc.shelf)].filter(Boolean).join(' · ')
   const photos = (Array.isArray(d.photos) ? d.photos : []).map(photoSrc).filter(Boolean)
   const lotsRaw = Array.isArray(d.lots) ? d.lots : []
+  const sblRaw = Array.isArray(d.stock_by_location) ? d.stock_by_location : []
   const actRaw = Array.isArray(d.activity) ? d.activity : []
   return {
     id: str(pick(d, ['id', 'product_id', 'reference'])),
@@ -726,6 +751,14 @@ export function normalizeItem(data: unknown): ItemDetail | null {
     lastMovement: str(d.last_movement),
     shelfId: str(pick(loc, ['shelf_id', 'shelfId'])),
     trackExpiry: !!d.track_expiry,
+    stockByLocation: sblRaw.map((raw) => {
+      const r = (raw || {}) as Record<string, unknown>
+      return {
+        shelfId: str(pick(r, ['shelf_id', 'shelfId'])),
+        shelf: str(pick(r, ['shelf', 'location', 'name', 'display'])),
+        qty: Number(pick(r, ['quantity', 'qty', 'qty_on_hand']) ?? 0) || 0,
+      }
+    }),
     lots: lotsRaw.map((raw) => {
       const r = (raw || {}) as Record<string, unknown>
       return {

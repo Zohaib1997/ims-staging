@@ -43,12 +43,13 @@ export default function TransferCreateForm() {
   const [shelves, setShelves] = useState<ShelfOpt[]>([]) // flat — for the From-shelf label
   const [optsLoading, setOptsLoading] = useState(true)
   const [itemId, setItemId] = useState('')
-  const [fromShelf, setFromShelf] = useState('') // derived from the item (read-only)
+  const [fromShelf, setFromShelf] = useState('') // the source shelf (selectable when item is in several)
+  const [fromLocs, setFromLocs] = useState<{ id: string; label: string; qty: number }[]>([]) // where the item is stocked
+  const [itemQty, setItemQty] = useState(0) // total on hand (fallback)
   const [fromLabelFallback, setFromLabelFallback] = useState('')
   const [toSiteId, setToSiteId] = useState('')
   const [toShelf, setToShelf] = useState('')
   const [qty, setQty] = useState('1')
-  const [maxQty, setMaxQty] = useState(0)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -84,7 +85,7 @@ export default function TransferCreateForm() {
     }
   }, [token])
 
-  // when the item changes, pull its current shelf (read-only From) + on-hand qty
+  // when the item changes, load the shelves it's stocked in (the From options) + on-hand qty
   useEffect(() => {
     if (!itemId) return
     let cancelled = false
@@ -92,14 +93,20 @@ export default function TransferCreateForm() {
       const res = await getCatalogItem(token, itemId)
       if (cancelled) return
       const detail = res.ok ? normalizeItem(res.data) : null
-      setMaxQty(detail?.qty ?? 0)
-      setFromShelf(detail?.shelfId ?? '')
+      setItemQty(detail?.qty ?? 0)
       setFromLabelFallback(detail?.location ?? '')
+      // only real shelves with stock can be a transfer source
+      const fl = (detail?.stockByLocation ?? [])
+        .filter((l) => l.qty > 0 && l.shelfId)
+        .map((l) => ({ id: l.shelfId, label: `${l.shelf || '—'} · ${l.qty} ${t.onHand}`, qty: l.qty }))
+      setFromLocs(fl)
+      setFromShelf(fl[0]?.id ?? detail?.shelfId ?? '')
+      setQty('1')
     })()
     return () => {
       cancelled = true
     }
-  }, [itemId, token])
+  }, [itemId, token, t.onHand])
 
   // ---- To: site → zone · shelf cascade (excluding the From shelf) ----
   const selectedToSite = warehouses.find((w) => w.id === toSiteId)
@@ -112,6 +119,14 @@ export default function TransferCreateForm() {
   }
 
   const fromLabel = shelves.find((s) => s.id === fromShelf)?.label || fromLabelFallback || '—'
+  const multiFrom = fromLocs.length > 1
+  const selectedFromLoc = fromLocs.find((l) => l.id === fromShelf)
+  // quantity is capped at the chosen source shelf's stock (else the item's total)
+  const maxQty = selectedFromLoc?.qty ?? itemQty
+  const pickFrom = (id: string) => {
+    setFromShelf(id)
+    setQty('1')
+  }
 
   const num = (v: string) => Math.max(0, parseInt(v, 10) || 0)
   const qtyN = num(qty)
@@ -169,11 +184,16 @@ export default function TransferCreateForm() {
             </div>
 
             <div>
-              <Label>{t.fromShelf}</Label>
-              {/* read-only — the source is the item's current location */}
-              <div style={{ ...inputBase, display: 'flex', alignItems: 'center', background: '#EEF2F5', color: '#5b7280', cursor: 'not-allowed', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {fromLabel}
-              </div>
+              <Label hint={multiFrom ? (ar ? 'من أين يُنقل' : 'move from') : undefined}>{t.fromShelf}</Label>
+              {multiFrom ? (
+                // item is stocked in several shelves — let the user pick the source
+                <SearchSelect ar={ar} value={fromShelf} onChange={pickFrom} options={fromLocs} />
+              ) : (
+                // single location — read-only
+                <div style={{ ...inputBase, display: 'flex', alignItems: 'center', background: '#EEF2F5', color: '#5b7280', cursor: 'not-allowed', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {fromLabel}
+                </div>
+              )}
             </div>
 
             <div>

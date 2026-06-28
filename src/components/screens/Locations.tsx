@@ -1,7 +1,20 @@
 import { useEffect, useState, type KeyboardEvent } from 'react'
-import { createShelf, createSite, createZone, getLocations, normalizeLocations, type LocationsData } from '../../portal/api'
+import {
+  createShelf,
+  createSite,
+  createZone,
+  deleteShelf,
+  deleteSite,
+  deleteZone,
+  getLocations,
+  normalizeLocations,
+  updateShelf,
+  updateSite,
+  updateZone,
+  type LocationsData,
+} from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
-import { IconBuilding, IconPlus, IconPortable } from '../../portal/icons'
+import { IconBuilding, IconPencil, IconPlus, IconPortable, IconTrash } from '../../portal/icons'
 import Spinner from '../Spinner'
 
 interface ShelfView { id: string; name: string; tempType: boolean; typeLabel: string; count: number }
@@ -23,6 +36,15 @@ export default function Locations() {
   const [siteCity, setSiteCity] = useState('')
   const [siteFeatures, setSiteFeatures] = useState('')
   const [busy, setBusy] = useState(false)
+
+  // ---- edit / delete (live only) ----
+  const [edit, setEdit] = useState<{ kind: 'site' | 'zone' | 'shelf'; id: string } | null>(null)
+  const [eName, setEName] = useState('')
+  const [eCity, setECity] = useState('')
+  const [eFeatures, setEFeatures] = useState('')
+  const [eType, setEType] = useState<'dry' | 'temp'>('dry')
+  const [confirmDel, setConfirmDel] = useState<string | null>(null) // "<kind>:<id>"
+  const [actBusy, setActBusy] = useState(false)
 
   const refetch = async () => {
     if (!token) return
@@ -95,6 +117,60 @@ export default function Locations() {
     else if (e.key === 'Escape') p.cancelAdd()
   }
 
+  const startEditSite = (id: string) => {
+    const w = remote?.warehouses.find((x) => x.id === id)
+    setConfirmDel(null)
+    setEName(w?.name ?? '')
+    setECity(w?.city ?? '')
+    setEFeatures(w?.features ?? '')
+    setEdit({ kind: 'site', id })
+  }
+  const startEditZone = (id: string, name: string) => {
+    setConfirmDel(null)
+    setEName(name)
+    setEdit({ kind: 'zone', id })
+  }
+  const startEditShelf = (id: string, name: string, temp: boolean) => {
+    setConfirmDel(null)
+    setEName(name)
+    setEType(temp ? 'temp' : 'dry')
+    setEdit({ kind: 'shelf', id })
+  }
+  const submitEdit = async () => {
+    if (!token || !edit || actBusy) return
+    const name = eName.trim()
+    if (!name) return
+    setActBusy(true)
+    const res =
+      edit.kind === 'site'
+        ? await updateSite(token, { site_id: Number(edit.id), name, city: eCity.trim(), features: eFeatures.trim() })
+        : edit.kind === 'zone'
+          ? await updateZone(token, { zone_id: Number(edit.id), name })
+          : await updateShelf(token, { shelf_id: Number(edit.id), name, type: eType })
+    setActBusy(false)
+    if (res?.ok) {
+      setEdit(null)
+      await refetch()
+      p.toast(t.updated)
+    } else {
+      p.toast(res?.error || (ar ? 'تعذّر الحفظ' : 'Could not save'))
+    }
+  }
+  const doDelete = async (kind: 'site' | 'zone' | 'shelf', id: string) => {
+    if (!token || actBusy) return
+    setActBusy(true)
+    const res = kind === 'site' ? await deleteSite(token, Number(id)) : kind === 'zone' ? await deleteZone(token, Number(id)) : await deleteShelf(token, Number(id))
+    setActBusy(false)
+    setConfirmDel(null)
+    if (res?.ok) {
+      await refetch()
+      p.toast(t.deleted)
+    } else {
+      // 409 (holds items / in use) surfaces its message here
+      p.toast(res?.error || (ar ? 'تعذّر الحذف' : 'Could not delete'))
+    }
+  }
+
   // ---- build the unified view ----
   let sitesView: SiteView[]
   let portableView: PortView[]
@@ -162,6 +238,45 @@ export default function Locations() {
     </button>
   )
 
+  // edit / delete controls for a site / zone / shelf (live + manage only)
+  const ghostBtn = { border: '1px solid #E2E9EE', background: '#fff', fontSize: 11, fontWeight: 600, padding: '3px 8px', borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap' } as const
+  const editInput = { height: 34, border: '1px solid #E2E9EE', borderRadius: 8, padding: '0 11px', fontSize: 13, color: '#112A38', background: '#fff', outline: 'none' } as const
+  const iconBtn = { width: 28, height: 28, borderRadius: 7, border: '1px solid #E2E9EE', background: '#fff', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, padding: 0 } as const
+  const rowActions = (kind: 'site' | 'zone' | 'shelf', id: string, onEdit: () => void) => {
+    if (!using || !canManage) return null
+    const key = `${kind}:${id}`
+    if (confirmDel === key) {
+      return (
+        <span style={{ display: 'inline-flex', gap: 5, alignItems: 'center', flexShrink: 0 }}>
+          <button onClick={() => doDelete(kind, id)} disabled={actBusy} style={{ ...ghostBtn, border: 'none', background: '#C23B3B', color: '#fff', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            {actBusy && <Spinner size={11} />}
+            {t.delete}
+          </button>
+          <button onClick={() => setConfirmDel(null)} style={ghostBtn}>{t.cancel}</button>
+        </span>
+      )
+    }
+    return (
+      <span className="rp-loc-actions" style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+        <button onClick={onEdit} title={t.edit} aria-label={t.edit} className="rp-icon-btn" style={iconBtn}>
+          <IconPencil size={14} stroke="#5b7280" />
+        </button>
+        <button onClick={() => setConfirmDel(key)} title={t.delete} aria-label={t.delete} className="rp-icon-btn" style={iconBtn}>
+          <IconTrash size={14} stroke="#C23B3B" />
+        </button>
+      </span>
+    )
+  }
+  const editActions = (
+    <div style={{ display: 'flex', gap: 6 }}>
+      <button onClick={submitEdit} disabled={actBusy || !eName.trim()} style={{ border: 'none', background: actBusy || !eName.trim() ? '#cfdbe2' : accent, color: actBusy || !eName.trim() ? '#8aa0ad' : '#042331', fontWeight: 700, fontSize: 12.5, padding: '7px 12px', borderRadius: 8, cursor: actBusy || !eName.trim() ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        {actBusy && <Spinner size={13} />}
+        {t.save}
+      </button>
+      <button onClick={() => setEdit(null)} style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#5b7280', fontSize: 12.5, padding: '7px 12px', borderRadius: 8, cursor: 'pointer' }}>{t.cancel}</button>
+    </div>
+  )
+
   if (loading) {
     return (
       <div style={{ maxWidth: 1120, margin: '0 auto', animation: 'rpFadeUp .25s ease' }}>
@@ -195,40 +310,83 @@ export default function Locations() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
         {sitesView.map((site) => (
           <div key={site.id} style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, overflow: 'hidden' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '18px 22px', borderBottom: '1px solid #EEF2F5' }}>
-              <span style={{ width: 42, height: 42, borderRadius: 11, background: '#E9F6FC', color: accentDark, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <IconBuilding />
-              </span>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: 16.5, fontWeight: 700 }}>{site.name}</div>
-                <div style={{ fontSize: 12.5, color: '#7e93a0' }}>{site.meta}</div>
+            {edit?.kind === 'site' && edit.id === site.id ? (
+              <div style={{ padding: '16px 22px', borderBottom: '1px solid #EEF2F5', background: '#F4FBFE', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input value={eName} onChange={(e) => setEName(e.target.value)} placeholder={t.siteName} autoFocus style={{ ...editInput, flex: 2, minWidth: 160 }} />
+                  <input value={eCity} onChange={(e) => setECity(e.target.value)} placeholder={t.city} style={{ ...editInput, flex: 1, minWidth: 120 }} />
+                  <input value={eFeatures} onChange={(e) => setEFeatures(e.target.value)} placeholder={ar ? 'الميزات' : 'Features'} style={{ ...editInput, flex: 2, minWidth: 160 }} />
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>{editActions}</div>
               </div>
-              <div style={{ textAlign: 'end' }}>
-                <div style={{ fontSize: 20, fontWeight: 700, color: '#1c3a4a' }}>{site.count}</div>
-                <div style={{ fontSize: 11.5, color: '#93a6b1' }}>{t.items}</div>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '18px 22px', borderBottom: '1px solid #EEF2F5' }}>
+                <span style={{ width: 42, height: 42, borderRadius: 11, background: '#E9F6FC', color: accentDark, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                  <IconBuilding />
+                </span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 16.5, fontWeight: 700 }}>{site.name}</div>
+                  <div style={{ fontSize: 12.5, color: '#7e93a0' }}>{site.meta}</div>
+                </div>
+                {rowActions('site', site.id, () => startEditSite(site.id))}
+                <div style={{ textAlign: 'end', flexShrink: 0 }}>
+                  <div style={{ fontSize: 20, fontWeight: 700, color: '#1c3a4a' }}>{site.count}</div>
+                  <div style={{ fontSize: 11.5, color: '#93a6b1' }}>{t.items}</div>
+                </div>
               </div>
-            </div>
+            )}
 
             <div style={{ padding: '18px 22px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 14 }}>
               {site.zones.map((zn) => {
                 const addingShelf = add.level === 'shelf' && add.siteId === site.id && add.zoneKey === zn.key
                 return (
                   <div key={zn.key} style={{ border: '1px solid #EDF1F4', borderRadius: 11, padding: '15px 16px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 11 }}>
-                      <span style={{ fontSize: 14, fontWeight: 600, color: '#1c3a4a' }}>{zn.name}</span>
-                      <span style={{ fontSize: 11.5, fontWeight: 600, color: '#6c8392', background: '#F1F5F7', padding: '3px 9px', borderRadius: 999 }}>{zn.count}</span>
-                    </div>
+                    {edit?.kind === 'zone' && edit.id === zn.key ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 7, marginBottom: 11 }}>
+                        <input value={eName} onChange={(e) => setEName(e.target.value)} placeholder={t.zonePlaceholder} autoFocus style={{ ...editInput, width: '100%' }} />
+                        {editActions}
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 11 }}>
+                        <span style={{ fontSize: 14, fontWeight: 600, color: '#1c3a4a', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{zn.name}</span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          {rowActions('zone', zn.key, () => startEditZone(zn.key, zn.name))}
+                          <span style={{ fontSize: 11.5, fontWeight: 600, color: '#6c8392', background: '#F1F5F7', padding: '3px 9px', borderRadius: 999 }}>{zn.count}</span>
+                        </span>
+                      </div>
+                    )}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
                       {zn.shelves.map((u) => {
                         const tb = typeBadge(u.tempType)
+                        if (edit?.kind === 'shelf' && edit.id === u.id) {
+                          return (
+                            <div key={u.id} style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: 8, background: '#F4FBFE', border: '1px solid #cdeaf7', borderRadius: 8 }}>
+                              <input value={eName} onChange={(e) => setEName(e.target.value)} placeholder={t.unitPlaceholder} autoFocus style={{ ...editInput, width: '100%' }} />
+                              <div style={{ display: 'flex', gap: 6 }}>
+                                {(['dry', 'temp'] as const).map((tp) => {
+                                  const active = eType === tp
+                                  return (
+                                    <button key={tp} onClick={() => setEType(tp)} style={{ border: active ? `1px solid ${accent}` : '1px solid #E2E9EE', background: active ? 'rgba(0,174,239,0.10)' : '#fff', color: active ? accentDark : '#5b7280', fontWeight: 600, fontSize: 11.5, padding: '6px 11px', borderRadius: 8, cursor: 'pointer' }}>
+                                      {tp === 'dry' ? t.locTypeDry : t.locTypeTemp}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                              {editActions}
+                            </div>
+                          )
+                        }
                         return (
-                          <div key={u.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5, color: '#5b7280', padding: '6px 10px', background: '#F8FAFB', borderRadius: 7 }}>
+                          <div key={u.id} className="rp-loc-shelf" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 12.5, color: '#5b7280', padding: '6px 10px', background: '#F8FAFB', borderRadius: 7 }}>
                             <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
                               <span style={{ width: 6, height: 6, borderRadius: 2, background: u.count > 0 ? accent : '#cdd9e0', flexShrink: 0 }} />
                               <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{u.name}</span>
                               <span style={{ fontSize: 10, fontWeight: 600, padding: '2px 7px', borderRadius: 999, background: tb.bg, color: tb.color, whiteSpace: 'nowrap', flexShrink: 0 }}>{u.typeLabel}</span>
                             </span>
-                            <span style={{ fontWeight: 600, color: '#1c3a4a', flexShrink: 0 }}>{u.count}</span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                              {rowActions('shelf', u.id, () => startEditShelf(u.id, u.name, u.tempType))}
+                              <span style={{ fontWeight: 600, color: '#1c3a4a' }}>{u.count}</span>
+                            </span>
                           </div>
                         )
                       })}
