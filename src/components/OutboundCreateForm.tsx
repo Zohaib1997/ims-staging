@@ -53,10 +53,9 @@ export default function OutboundCreateForm() {
       const list = ((res.ok && normalizeCatalog(res.data)?.items) || []).filter((i) => i.qty > 0)
       setItems(list)
       setItemId(list[0]?.id ?? '')
-      setLots([])
-      setLotId('')
-      setLocs([])
-      setLocId('')
+      // NOTE: don't clear lots/locs here — the detail effect below owns them.
+      // Clearing here would leave them empty whenever the first item's id is
+      // unchanged across tabs (the detail effect wouldn't re-run).
       setOptsLoading(false)
     })()
     return () => {
@@ -67,11 +66,17 @@ export default function OutboundCreateForm() {
   const selected = items.find((i) => i.id === itemId)
   const trackExpiry = !!selected?.trackExpiry
 
-  // load the item's detail (lots + where it's stocked) when the item changes
+  // load the item's detail (lots + where it's stocked) whenever the item changes
   useEffect(() => {
-    if (!itemId) return
     let cancelled = false
     ;(async () => {
+      if (!itemId) {
+        setLots([])
+        setLotId('')
+        setLocs([])
+        setLocId('')
+        return
+      }
       const res = await getCatalogItem(token, itemId)
       if (cancelled) return
       const detail = res.ok ? normalizeItem(res.data) : null
@@ -113,7 +118,6 @@ export default function OutboundCreateForm() {
       ...(locId && locId !== 'unassigned' ? { shelf_id: Number(locId) } : {}),
       ...(trackExpiry ? { lot_id: Number(lotId) } : {}),
     }
-    console.log('[outbound] create payload →', body) // TEMP: confirm shelf_id is sent
     const res = await createOutbound(token, body)
     setBusy(false)
     if (res.ok) {
@@ -171,7 +175,7 @@ export default function OutboundCreateForm() {
               <SearchSelect
                 ar={ar}
                 value={itemId}
-                onChange={(v) => { setItemId(v); setLots([]); setLotId(''); setLocs([]); setLocId('') }}
+                onChange={setItemId}
                 options={items.map((i) => ({ id: i.id, label: `${i.code ? `${i.code} · ` : ''}${i.name} · ${i.qty} ${t.onHand}` }))}
               />
             </div>
