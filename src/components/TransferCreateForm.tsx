@@ -210,7 +210,6 @@ export default function TransferCreateForm() {
   }, [shelfItems])
 
   const selectedEntry = shelfItems.find((e) => e.item.id === itemId)
-  const selected = selectedEntry?.item
   const maxQty = selectedEntry?.qty ?? 0
 
   const num = (v: string) => Math.max(0, parseInt(v, 10) || 0)
