@@ -28,7 +28,7 @@ const ACTIVITY_DOT: Record<string, [string, string]> = {
 
 export default function Dashboard() {
   const p = usePortal()
-  const { state, ar, t, accent, accentDark, mobile, apiAuth, isPortable, catLabel, dotFor } = p
+  const { state, ar, t, accentDark, mobile, apiAuth, isPortable, catLabel, dotFor } = p
   const token = state.session?.token
 
   // ---- live dashboard from the backend (falls back to demo data) ----
