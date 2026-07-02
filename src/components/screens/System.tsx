@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ROLES, type RoleKey } from '../../portal/data'
-import { getUsers, normalizeUsers, type RemoteUser } from '../../portal/api'
+import { getDashboardWidgets, getUsers, normalizeUsers, normalizeWidgets, updateDashboardWidgets, type DashboardWidget, type RemoteUser } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
 import { IconPlus } from '../../portal/icons'
 import Spinner from '../Spinner'
@@ -55,6 +55,47 @@ export default function System() {
 
   const loading = live && phase === 'loading'
   const usingRemote = live && remote !== null
+
+  // ---- dashboard widget visibility (admin toggles which home-screen widgets show) ----
+  const [widgets, setWidgets] = useState<DashboardWidget[]>([])
+  const [widgetsLoading, setWidgetsLoading] = useState(live)
+  const [savingWidget, setSavingWidget] = useState('')
+  useEffect(() => {
+    if (!live || !token) return
+    let cancelled = false
+    ;(async () => {
+      const res = await getDashboardWidgets(token)
+      if (cancelled) return
+      const norm = res.ok ? normalizeWidgets(res.data) : null
+      if (norm) setWidgets(norm)
+      setWidgetsLoading(false)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [live, token])
+
+  // apply an enabled change to a group or a nested tile in local state
+  // 'ready_to_fulfil' is intentionally hidden from the widget toggles
+  const shownWidgets = widgets.filter((w) => w.key !== 'ready_to_fulfil')
+  const applyWidget = (key: string, enabled: boolean, groupKey?: string) =>
+    setWidgets((prev) =>
+      prev.map((w) => {
+        if (groupKey) return w.key === groupKey ? { ...w, tiles: w.tiles.map((tw) => (tw.key === key ? { ...tw, enabled } : tw)) } : w
+        return w.key === key ? { ...w, enabled } : w
+      }),
+    )
+  const toggleWidget = async (key: string, next: boolean, groupKey?: string) => {
+    if (!token || savingWidget) return
+    setSavingWidget(key)
+    applyWidget(key, next, groupKey) // optimistic
+    const res = await updateDashboardWidgets(token, { [key]: next })
+    setSavingWidget('')
+    if (!res.ok) {
+      applyWidget(key, !next, groupKey) // revert
+      p.toast(res.error || (ar ? 'تعذّر الحفظ' : 'Could not save'))
+    }
+  }
 
   const userRows: UserRow[] = usingRemote
     ? remote!.map((u) => ({
@@ -284,6 +325,40 @@ export default function System() {
             })}
       </div>
 
+      {live && permissions.manageUsers && (
+        <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, overflow: 'hidden', marginBottom: 18 }}>
+          <div style={{ padding: '16px 22px', borderBottom: '1px solid #EEF2F5' }}>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>{ar ? 'أدوات الشاشة الرئيسية' : 'Dashboard widgets'}</div>
+            <div style={{ fontSize: 12.5, color: '#7e93a0', marginTop: 3 }}>{ar ? 'تحكّم بما يظهر في الصفحة الرئيسية.' : 'Control which widgets appear on the home screen.'}</div>
+          </div>
+          {widgetsLoading ? (
+            Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 22px', borderBottom: '1px solid #F2F5F7' }}>
+                <span className="rp-skel" style={{ height: 12, width: '35%' }} />
+                <span className="rp-skel" style={{ height: 23, width: 40, borderRadius: 999 }} />
+              </div>
+            ))
+          ) : shownWidgets.length === 0 ? (
+            <div style={{ padding: 40, textAlign: 'center', color: '#9aabb6', fontSize: 13 }}>{t.noData}</div>
+          ) : (
+            shownWidgets.map((w) => (
+              <div key={w.key}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '14px 22px', borderBottom: '1px solid #F2F5F7' }}>
+                  <span style={{ fontSize: 14, fontWeight: 600, color: '#1c3a4a' }}>{w.label}</span>
+                  <Toggle on={w.enabled} disabled={savingWidget === w.key} onClick={() => toggleWidget(w.key, !w.enabled)} ar={ar} accent={accent} />
+                </div>
+                {w.tiles.map((tw) => (
+                  <div key={tw.key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '11px 22px 11px 40px', borderBottom: '1px solid #F6F8FA', background: '#FBFCFD', opacity: w.enabled ? 1 : 0.5 }}>
+                    <span style={{ fontSize: 13, color: '#5b7280' }}>{tw.label}</span>
+                    <Toggle on={tw.enabled && w.enabled} disabled={!w.enabled || savingWidget === tw.key} onClick={() => toggleWidget(tw.key, !tw.enabled, w.key)} ar={ar} accent={accent} />
+                  </div>
+                ))}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
       {/* <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: 22 }}>
         <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 16 }}>{t.systemSettings}</div>
         {settings.map((st) => (
@@ -305,5 +380,19 @@ export default function System() {
         ))}
       </div> */}
     </div>
+  )
+}
+
+function Toggle({ on, disabled, onClick, ar, accent }: { on: boolean; disabled?: boolean; onClick: () => void; ar: boolean; accent: string }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      style={{ border: 'none', background: 'transparent', padding: 0, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.5 : 1, flexShrink: 0 }}
+    >
+      <span style={{ display: 'block', width: 40, height: 23, borderRadius: 999, background: on ? accent : '#cdd9e0', position: 'relative', transition: 'background .15s' }}>
+        <span style={{ position: 'absolute', top: 3, width: 17, height: 17, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.2)', ...(on ? (ar ? { right: 3 } : { left: 20 }) : ar ? { right: 20 } : { left: 3 }) }} />
+      </span>
+    </button>
   )
 }

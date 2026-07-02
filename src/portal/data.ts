@@ -169,7 +169,7 @@ export const ACCENT_DARK = '#008FC7'
 // ---- translation dictionary ------------------------------------------------
 export const DICT: Record<Lang, Record<string, string>> = {
   en: {
-    appSub: 'Custody & Inventory',
+    appSub: 'Inventory Management System',
     govSecure: 'Government-grade · Fully audited',
     loginHeadline: 'One system of record for every item in custody.',
     loginSub:
@@ -177,7 +177,7 @@ export const DICT: Record<Lang, Record<string, string>> = {
     statItems: 'Items tracked',
     statAudited: 'Movements audited',
     statSites: 'Sites',
-    loginFooter: 'Authenticated via Odoo · Royal Protocol · 2026',
+    loginFooter: 'A WheeKeep Inventory Management platform',
     signIn: 'Sign in',
     chooseRole: 'Select your role to enter the demo environment.',
     authNote: 'Single sign-on through the Odoo identity provider.',
@@ -458,7 +458,7 @@ export const DICT: Record<Lang, Record<string, string>> = {
     noData: 'No records match the selected filters.',
   },
   ar: {
-    appSub: 'العهدة والجرد',
+    appSub: 'نظام إدارة المخزون',
     govSecure: 'بمعايير حكومية · مدقّق بالكامل',
     loginHeadline: 'نظام واحد لتسجيل كل صنف في العهدة.',
     loginSub:
@@ -466,7 +466,7 @@ export const DICT: Record<Lang, Record<string, string>> = {
     statItems: 'صنف متتبَّع',
     statAudited: 'حركة مدقّقة',
     statSites: 'مواقع',
-    loginFooter: 'موثّق عبر أودو · البروتوكول الملكي · 2026',
+    loginFooter: 'منصّة WheeKeep لإدارة المخزون',
     signIn: 'تسجيل الدخول',
     chooseRole: 'اختر دورك للدخول إلى بيئة العرض.',
     authNote: 'دخول موحّد عبر مزوّد الهوية أودو.',

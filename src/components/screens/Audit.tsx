@@ -70,7 +70,6 @@ export default function Audit() {
   const typeOptions = [
     { id: 'all', label: t.allTypes },
     { id: 'request', label: t.kRequest },
-    { id: 'approval', label: t.kApproval },
     { id: 'movement', label: t.kMovement },
     { id: 'rejection', label: t.kRejection },
   ]

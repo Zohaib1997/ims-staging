@@ -21,6 +21,7 @@ export default function Categories() {
   // inline rename + delete-confirm, keyed by category id (live + manage only)
   const [editId, setEditId] = useState('')
   const [editName, setEditName] = useState('')
+  const [editTrack, setEditTrack] = useState(false)
   const [confirmDel, setConfirmDel] = useState('')
   const [actBusy, setActBusy] = useState(false)
 
@@ -84,12 +85,12 @@ export default function Categories() {
     }
   }
 
-  const startEdit = (c: Category) => { setConfirmDel(''); setEditId(c.id); setEditName(c.name) }
+  const startEdit = (c: Category) => { setConfirmDel(''); setEditId(c.id); setEditName(c.name); setEditTrack(c.trackExpiry) }
   const saveEdit = async () => {
     const n = editName.trim()
     if (!n || actBusy || !token) return
     setActBusy(true)
-    const res = await updateCategory(token, { category_id: Number(editId), name: n })
+    const res = await updateCategory(token, { category_id: Number(editId), name: n, track_expiry: editTrack })
     setActBusy(false)
     if (res.ok) {
       setEditId('')
@@ -197,15 +198,28 @@ export default function Categories() {
                       <div style={{ fontSize: 14, fontWeight: 600, color: '#1c3a4a' }}>{c.name}</div>
                     )}
                   </div>
-                  <span
-                    style={{
-                      fontSize: 11.5, fontWeight: 600, padding: '4px 11px', borderRadius: 999,
-                      background: c.trackExpiry ? '#E3F3EB' : '#EEF2F5',
-                      color: c.trackExpiry ? '#0F7A52' : '#7e93a0',
-                    }}
-                  >
-                    {c.trackExpiry ? t.tracksExpiry : t.noExpiry}
-                  </span>
+                  {manage && editing ? (
+                    <button
+                      onClick={() => setEditTrack((v) => !v)}
+                      title={t.trackExpiryLabel}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 8, height: 34, padding: '0 12px', border: '1px solid #E2E9EE', borderRadius: 999, background: '#fff', cursor: 'pointer', flexShrink: 0 }}
+                    >
+                      <span style={{ width: 34, height: 20, borderRadius: 999, background: editTrack ? accent : '#dde6eb', position: 'relative', flexShrink: 0, transition: 'background .15s' }}>
+                        <span style={{ position: 'absolute', top: 3, width: 14, height: 14, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 2px rgba(0,0,0,0.2)', ...(editTrack ? (ar ? { right: 3 } : { left: 17 }) : ar ? { right: 17 } : { left: 3 }) }} />
+                      </span>
+                      <span style={{ fontSize: 11.5, fontWeight: 600, color: editTrack ? accentDark : '#7e93a0', whiteSpace: 'nowrap' }}>{editTrack ? t.tracksExpiry : t.noExpiry}</span>
+                    </button>
+                  ) : (
+                    <span
+                      style={{
+                        fontSize: 11.5, fontWeight: 600, padding: '4px 11px', borderRadius: 999,
+                        background: c.trackExpiry ? '#E3F3EB' : '#EEF2F5',
+                        color: c.trackExpiry ? '#0F7A52' : '#7e93a0',
+                      }}
+                    >
+                      {c.trackExpiry ? t.tracksExpiry : t.noExpiry}
+                    </span>
+                  )}
                   {manage && editing ? (
                     <span style={{ display: 'inline-flex', gap: 6, flexShrink: 0 }}>
                       <button onClick={saveEdit} disabled={actBusy || !editName.trim()} style={{ ...ghostBtn, border: 'none', background: accent, color: '#042331', opacity: actBusy || !editName.trim() ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 5 }}>

@@ -51,6 +51,19 @@ export default function Reports() {
   const [kind, setKind] = useState('all')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
+  const today = new Date().toLocaleDateString('en-CA') // local yyyy-mm-dd — no future dates
+  // reset all filters to their defaults (the refresh/clear control)
+  const resetFilters = () => {
+    setCity('all')
+    setStorage('all')
+    setCat('all')
+    setStatus('all')
+    setReqType('all')
+    setKind('all')
+    setDateFrom('')
+    setDateTo('')
+  }
+  const filtersDirty = city !== 'all' || storage !== 'all' || cat !== 'all' || status !== 'all' || reqType !== 'all' || kind !== 'all' || !!dateFrom || !!dateTo
 
   // ---- live: filter options + report rows from the backend ----
   const [filters, setFilters] = useState<CatalogFilters | null>(null)
@@ -219,7 +232,7 @@ export default function Reports() {
   const liveStorageOpts = [{ id: 'all', label: t.stAll }, ...(filters?.storage ?? [])]
   const liveCatOpts = [{ id: 'all', label: t.allCategories }, ...(filters?.categories ?? [])]
   const liveInvStatusOpts = [{ id: 'all', label: t.allStatuses }, ...(Object.keys(STATUS) as (keyof typeof STATUS)[]).filter((s) => s !== 'in_transit' && s !== 'maintenance').map((s) => ({ id: s, label: STATUS[s][ar ? 'ar' : 'en'] }))]
-  const liveReqStatusOpts = [{ id: 'all', label: t.allStatuses }, ...(Object.keys(REQSTATUS) as RequestStatus[]).map((s) => ({ id: s, label: REQSTATUS[s][ar ? 'ar' : 'en'] }))]
+  const liveReqStatusOpts = [{ id: 'all', label: t.allStatuses }, ...(Object.keys(REQSTATUS) as RequestStatus[]).filter((s) => s !== 'pending' && s !== 'approved').map((s) => ({ id: s, label: REQSTATUS[s][ar ? 'ar' : 'en'] }))]
   const recordCount = usingRemote ? remote!.count : rows.length
 
   return (
@@ -245,8 +258,21 @@ export default function Reports() {
         })()}
       </div>
 
-      <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: '18px 20px', marginBottom: 18 }}>
-        <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+      <div style={{ position: 'relative', background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: '18px 20px', marginBottom: 18 }}>
+        <button
+          onClick={resetFilters}
+          disabled={!filtersDirty}
+          title={ar ? 'إعادة تعيين المرشّحات' : 'Reset filters'}
+          aria-label={ar ? 'إعادة تعيين المرشّحات' : 'Reset filters'}
+          className="rp-icon-btn"
+          style={{ position: 'absolute', top: 12, insetInlineEnd: 12, width: 38, height: 38, borderRadius: 9, border: '1px solid #E2E9EE', background: '#fff', cursor: filtersDirty ? 'pointer' : 'default', opacity: filtersDirty ? 1 : 0.45, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: accentDark, zIndex: 1 }}
+        >
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ animation: fetching ? 'rpSpin .7s linear infinite' : undefined }}>
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <path d="M21 3v5h-5" />
+          </svg>
+        </button>
+        <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'flex-end', paddingInlineEnd: 44 }}>
           {live ? (
             <>
               <Filter label={t.city} value={city} onChange={setCity} opts={liveCityOpts} />
@@ -271,7 +297,7 @@ export default function Reports() {
               {dataset === 'requests' && (
                 <>
                   <Filter label={t.requestType} value={reqType} onChange={setReqType} opts={[{ id: 'all', label: t.allTypes }, ...(['store', 'retrieve', 'transfer'] as RequestType[]).map((rt) => ({ id: rt, label: typeLabel(rt) }))]} />
-                  <Filter label={t.colStatus} value={status} onChange={setStatus} opts={[{ id: 'all', label: t.allStatuses }, ...(Object.keys(REQSTATUS) as RequestStatus[]).map((s) => ({ id: s, label: REQSTATUS[s][ar ? 'ar' : 'en'] }))]} />
+                  <Filter label={t.colStatus} value={status} onChange={setStatus} opts={[{ id: 'all', label: t.allStatuses }, ...(Object.keys(REQSTATUS) as RequestStatus[]).filter((s) => s !== 'pending' && s !== 'approved').map((s) => ({ id: s, label: REQSTATUS[s][ar ? 'ar' : 'en'] }))]} />
                 </>
               )}
               {dataset === 'audit' && (
@@ -285,23 +311,15 @@ export default function Reports() {
             </>
           )}
 
-          {/* date range — server-side in live mode, client-side in demo */}
+          {/* date range — server-side in live mode, client-side in demo; capped at today */}
           <div>
             <label style={labelStyle}>{t.fromDate}</label>
-            <input type="date" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} style={dateStyle} />
+            <input type="date" value={dateFrom} max={dateTo && dateTo < today ? dateTo : today} onChange={(e) => setDateFrom(e.target.value)} style={dateStyle} />
           </div>
           <div>
             <label style={labelStyle}>{t.toDate}</label>
-            <input type="date" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} style={dateStyle} />
+            <input type="date" value={dateTo} min={dateFrom || undefined} max={today} onChange={(e) => setDateTo(e.target.value)} style={dateStyle} />
           </div>
-          {(dateFrom || dateTo) && (
-            <button
-              onClick={() => { setDateFrom(''); setDateTo('') }}
-              style={{ height: 42, border: '1px solid #E2E9EE', background: '#fff', color: '#5b7280', fontSize: 13, fontWeight: 600, padding: '0 14px', borderRadius: 10, cursor: 'pointer' }}
-            >
-              {t.cancel}
-            </button>
-          )}
         </div>
       </div>
 

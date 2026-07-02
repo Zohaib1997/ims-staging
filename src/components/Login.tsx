@@ -210,6 +210,7 @@ function Wordmark({ size = 54 }: { size?: number }) {
 }
 
 function BrandPanel() {
+  const { t } = usePortal()
   return (
     <div
       dir="ltr"
@@ -265,7 +266,7 @@ function BrandPanel() {
         <svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="#5E7689" strokeWidth="1.4">
           <path d="M8 1l6.5 3.75v8.5L8 17l-6.5-3.75v-8.5L8 1z" />
         </svg>
-        A WheeKeep Inventory Management platform
+        {t.loginFooter}
       </div>
     </div>
   )
@@ -388,7 +389,7 @@ function EmailStep() {
         {state.authLoading ? `${t.continue}…` : t.continue}
       </button>
 
-      <p style={{ fontSize: 12, color: '#9aabb6', marginTop: 22, textAlign: 'center' }}>{t.authNote}</p>
+      {/* <p style={{ fontSize: 12, color: '#9aabb6', marginTop: 22, textAlign: 'center' }}>{t.authNote}</p> */}
     </div>
   )
 }

@@ -129,19 +129,9 @@ export default function Sidebar({ mobile = false, open = false, onClose }: Sideb
   return (
     <aside style={asideStyle}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 11, padding: '6px 8px 20px' }}>
-        <div
-          style={{
-            width: 38, height: 38, borderRadius: 10, background: accent, display: 'flex',
-            alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 18,
-            color: '#042331', flexShrink: 0,
-          }}
-        >
-          W
-        </div>
+        <img src="/favicon.svg" alt="WheeKeep" width={38} height={38} style={{ borderRadius: 10, flexShrink: 0 }} />
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontWeight: 700, fontSize: 14.5, lineHeight: 1.2 }}>
-            {ar ? 'البروتوكول الملكي' : 'Royal Protocol'}
-          </div>
+          <div style={{ fontWeight: 700, fontSize: 14.5, lineHeight: 1.2 }}>WheeKeep IMS</div>
           <div style={{ fontSize: 11, color: '#7fa3b5' }}>{t.appSub}</div>
         </div>
       </div>

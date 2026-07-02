@@ -116,16 +116,68 @@ export interface DashboardActivity {
 export interface DashboardData {
   user?: { name: string; position?: string; position_label?: string }
   company?: { id: number; name: string }
-  summary: DashboardSummary
-  storage_split: { warehouse: number; portable: number; total: number }
-  inventory_by_category: { category_id: number; category: string; count: number }[]
-  requests_by_status: { pending_approval: number; approved: number; fulfilled: number; rejected: number }
-  ready_to_fulfil: DashboardActivity[]
-  recent_activity: DashboardActivity[]
+  // any widget's data comes back null when that widget is disabled — all nullable
+  summary: DashboardSummary | null
+  storage_split: { warehouse: number; portable: number; total: number } | null
+  inventory_by_category: { category_id: number; category: string; count: number }[] | null
+  requests_by_status: { pending_approval: number; approved: number; fulfilled: number; rejected: number } | null
+  ready_to_fulfil: DashboardActivity[] | null
+  recent_activity: DashboardActivity[] | null
+  expiring_soon:
+    | { lot_id?: number; item_name?: string; lot?: string; qty_on_hand?: number; expiry_date?: string; days_to_expiry?: number; status?: string }[]
+    | null
+  expiry_threshold_days?: number
 }
 
 export function getDashboard(token: string): Promise<ApiResult<DashboardData>> {
   return post('/inventory/dashboard', {}, token)
+}
+
+// ---- dashboard widget visibility (which home-screen widgets/tiles are shown) ----
+export interface DashboardWidgetTile {
+  key: string
+  label: string
+  enabled: boolean
+}
+export interface DashboardWidget {
+  key: string
+  label: string
+  enabled: boolean
+  tiles: DashboardWidgetTile[]
+}
+export function getDashboardWidgets(token: string): Promise<ApiResult<unknown>> {
+  return post('/inventory/dashboard/widgets', {}, token)
+}
+// update takes a flat map of widget/tile key → enabled
+export function updateDashboardWidgets(token: string, widgets: Record<string, boolean>): Promise<ApiResult<unknown>> {
+  return post('/inventory/dashboard/widgets/update', { widgets }, token)
+}
+export function normalizeWidgets(data: unknown): DashboardWidget[] | null {
+  const list = Array.isArray(data)
+    ? data
+    : data && typeof data === 'object'
+      ? ((data as Record<string, unknown>).widgets ?? (data as Record<string, unknown>).records)
+      : null
+  if (!Array.isArray(list)) return null
+  return list.map((raw) => {
+    const r = (raw || {}) as Record<string, unknown>
+    const tiles = Array.isArray(r.tiles)
+      ? r.tiles.map((tr) => {
+          const tt = (tr || {}) as Record<string, unknown>
+          return { key: str(pick(tt, ['key', 'id'])), label: str(pick(tt, ['label', 'name'])) || str(pick(tt, ['key'])), enabled: tt.enabled !== false }
+        })
+      : []
+    return { key: str(pick(r, ['key', 'id'])), label: str(pick(r, ['label', 'name'])) || str(pick(r, ['key'])), enabled: r.enabled !== false, tiles }
+  })
+}
+// flatten widgets → { key: enabled }. A tile is off if its group is off.
+export function widgetEnabledMap(widgets: DashboardWidget[]): Record<string, boolean> {
+  const m: Record<string, boolean> = {}
+  for (const w of widgets) {
+    m[w.key] = w.enabled
+    for (const tw of w.tiles) m[tw.key] = w.enabled && tw.enabled
+  }
+  return m
 }
 
 // ---- catalog ---------------------------------------------------------------
@@ -156,7 +208,7 @@ export function getCategories(token: string): Promise<ApiResult<Record<string, u
 export function createCategory(token: string, body: { name: string; track_expiry: boolean }): Promise<ApiResult<unknown>> {
   return post('/inventory/categories/create', body, token)
 }
-export function updateCategory(token: string, body: { category_id: number; name: string }): Promise<ApiResult<unknown>> {
+export function updateCategory(token: string, body: { category_id: number; name: string; track_expiry?: boolean }): Promise<ApiResult<unknown>> {
   return post('/inventory/categories/update', body, token)
 }
 export function deleteCategory(token: string, categoryId: number): Promise<ApiResult<unknown>> {
@@ -194,6 +246,8 @@ export interface FlowRowData {
   productDetail: string
   requestedBy: string
   detail: string
+  from: string // source location name (shelf), when present
+  to: string // destination location name (shelf), when present
   storage: string
   qty: number
   statusValue: string
@@ -630,6 +684,8 @@ export function normalizeFlowList(data: unknown): FlowListPage | null {
       productDetail: str(pick(r, ['product_detail', 'detail'])),
       requestedBy: str(pick(r, ['requested_by', 'requester', 'created_by'])),
       detail: str(pick(r, ['route', 'store_at', 'from_location', 'to_location', 'location'])),
+      from: str(pick(r, ['from_location', 'from_shelf', 'source_location'])),
+      to: str(pick(r, ['to_location', 'store_at', 'destination_location', 'to_shelf'])),
       storage: str(pick(r, ['storage', 'storage_type'])),
       qty: Number(pick(r, ['req_qty', 'qty', 'quantity']) ?? 0) || 0,
       statusValue: str(so.value) || str(r.status),

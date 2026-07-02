@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { MON, REQSTATUS, ROLES, type FlowKey, type RequestStatus } from '../../portal/data'
-import { fulfillRequest, getInbound, getOutbound, getTransfers, normalizeFlowList, rejectRequest, type FlowListPage } from '../../portal/api'
+import { fulfillRequest, getInbound, getLocations, getOutbound, getTransfers, normalizeFlowList, normalizeLocations, rejectRequest, type FlowListPage } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
 import { IconInbound, IconOutbound, IconPlus, IconSearch, IconSwap } from '../../portal/icons'
 import Pagination from '../Pagination'
@@ -26,6 +26,8 @@ interface FlowRow {
   product: string
   requester: string
   detail: string
+  from: string
+  to: string
   date: string
   storageBg: string
   storageColor: string
@@ -83,6 +85,41 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
 
   // tracks the specific in-flight action as "<numId>:<kind>" so only the clicked button spins
   const [actingId, setActingId] = useState<string | null>(null)
+
+  // shelf name → full "City · Site · Zone · Shelf" path, to enrich the route tooltip
+  const [shelfPath, setShelfPath] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (!liveFlow || !token) return
+    let cancelled = false
+    ;(async () => {
+      const res = await getLocations(token)
+      if (cancelled) return
+      const loc = res.ok ? normalizeLocations(res.data) : null
+      const map: Record<string, string> = {}
+      for (const s of loc?.warehouses ?? [])
+        for (const z of s.zones)
+          for (const h of z.shelves) {
+            const full = [s.city, s.name, z.name, h.name].filter(Boolean).join(' · ')
+            if (h.name) map[h.name.trim().toLowerCase()] = full
+          }
+      setShelfPath(map)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [liveFlow, token])
+  const enrich = (name: string) => shelfPath[(name || '').trim().toLowerCase()] || name
+
+  // route tooltip (fixed-position so it escapes the table's overflow clipping)
+  const [tip, setTip] = useState<{ lines: string[]; x: number; y: number } | null>(null)
+  const showTip = (e: MouseEvent, row: FlowRow) => {
+    const from = row.from ? enrich(row.from) : ''
+    const to = row.to ? enrich(row.to) : ''
+    const lines = from && to ? [`${ar ? 'من' : 'From'}: ${from}`, `${ar ? 'إلى' : 'To'}: ${to}`] : to ? [to] : from ? [from] : row.detail && row.detail !== '—' ? [row.detail] : []
+    if (!lines.length) return
+    const r = e.currentTarget.getBoundingClientRect()
+    setTip({ lines, x: r.left, y: r.top })
+  }
   const doAction = async (numId: string, kind: 'reject' | 'fulfill') => {
     if (!token || actingId) return
     setActingId(`${numId}:${kind}`)
@@ -132,6 +169,8 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
       product,
       requester: ar ? ROLES[r.role].userAr : ROLES[r.role].userEn,
       detail,
+      from: r.type === 'transfer' ? unitName(r.fromLoc) : r.type === 'retrieve' ? unitName(r.fromLoc || (it ? it.loc : null)) : '',
+      to: r.type === 'transfer' || r.type === 'store' ? unitName(r.toLoc) : '',
       date: r.txnDate || r.createdAt.split(',')[0],
       storageBg: sg.bg,
       storageColor: sg.color,
@@ -162,6 +201,8 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
           product: r.product,
           requester: r.requestedBy,
           detail: r.detail || '—',
+          from: r.from,
+          to: r.to,
           date: fmtDate(r.date),
           storageBg: sg.bg,
           storageColor: sg.color,
@@ -185,14 +226,12 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
     ? [
         { label: t.flowTotal, value: String(remote!.counts.total), color: '#1c3a4a' },
         { label: t.flowPending, value: String(remote!.counts.pending), color: '#A9690A' },
-        { label: t.flowApproved, value: String(remote!.counts.approved), color: '#2C6BA8' },
         { label: t.flowFulfilled, value: String(remote!.counts.fulfilled), color: '#0F7A52' },
         { label: t.stepRejected, value: String(remote!.counts.rejected), color: '#C23B3B' },
       ]
     : [
         { label: t.flowTotal, value: String(visible.length), color: '#1c3a4a' },
         { label: t.flowPending, value: String(countBy('pending')), color: '#A9690A' },
-        { label: t.flowApproved, value: String(countBy('approved')), color: '#2C6BA8' },
         { label: t.flowFulfilled, value: String(countBy('fulfilled')), color: '#0F7A52' },
         { label: t.stepRejected, value: String(countBy('rejected')), color: '#C23B3B' },
       ]
@@ -200,7 +239,6 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
   const statusOptions = [
     { id: 'all', label: t.catalogAll },
     { id: 'pending', label: REQSTATUS.pending[ar ? 'ar' : 'en'] },
-    { id: 'approved', label: REQSTATUS.approved[ar ? 'ar' : 'en'] },
     { id: 'fulfilled', label: REQSTATUS.fulfilled[ar ? 'ar' : 'en'] },
     { id: 'rejected', label: REQSTATUS.rejected[ar ? 'ar' : 'en'] },
   ]
@@ -303,7 +341,11 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
                 </div>
                 <div style={{ fontSize: 11.5, color: '#93a6b1', marginTop: 2 }}>{row.requester}</div>
               </div>
-              <span style={{ fontSize: 12.5, color: '#5b7280', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <span
+                onMouseEnter={(e) => showTip(e, row)}
+                onMouseLeave={() => setTip(null)}
+                style={{ fontSize: 12.5, color: '#5b7280', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, cursor: row.detail && row.detail !== '—' ? 'help' : 'default' }}
+              >
                 <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.detail}</span>
               </span>
               <span>
@@ -378,6 +420,22 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
           <Pagination page={paged.page} pageCount={paged.pageCount} total={paged.total} start={paged.start} end={paged.end} onPage={paged.setPage} />
         )}
       </div>
+
+      {tip && (
+        <div
+          dir={ar ? 'rtl' : 'ltr'}
+          style={{
+            position: 'fixed', left: tip.x, top: tip.y - 12 - tip.lines.length * 17, zIndex: 1000,
+            background: '#0B2A3B', color: '#fff', fontSize: 12, fontWeight: 500, lineHeight: 1.4,
+            padding: '7px 10px', borderRadius: 8, whiteSpace: 'nowrap', pointerEvents: 'none',
+            boxShadow: '0 6px 18px -6px rgba(11,42,59,0.5)', maxWidth: '60vw',
+          }}
+        >
+          {tip.lines.map((l, i) => (
+            <div key={i} style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{l}</div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
