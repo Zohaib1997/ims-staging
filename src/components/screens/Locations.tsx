@@ -1,20 +1,27 @@
 import { useEffect, useState, type KeyboardEvent } from 'react'
 import {
+  createCity,
   createShelf,
   createSite,
   createZone,
+  deleteCity,
   deleteShelf,
   deleteSite,
   deleteZone,
+  getCities,
   getLocations,
+  normalizeCities,
   normalizeLocations,
+  updateCity,
   updateShelf,
   updateSite,
   updateZone,
+  type City,
   type LocationsData,
 } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
-import { IconBuilding, IconPencil, IconPlus, IconPortable, IconTrash } from '../../portal/icons'
+import { IconBuilding, IconGlobe, IconPencil, IconPlus, IconPortable, IconTrash } from '../../portal/icons'
+import SearchSelect from '../SearchSelect'
 import Spinner from '../Spinner'
 
 interface ShelfView { id: string; name: string; tempType: boolean; typeLabel: string; count: number }
@@ -37,6 +44,15 @@ export default function Locations() {
   const [siteFeatures, setSiteFeatures] = useState('')
   const [busy, setBusy] = useState(false)
 
+  // ---- cities (live): a site is created against one of these ----
+  const [cities, setCities] = useState<City[]>([])
+  const [cityAdding, setCityAdding] = useState(false)
+  const [cityName, setCityName] = useState('')
+  const [cityEditId, setCityEditId] = useState('')
+  const [cityEditName, setCityEditName] = useState('')
+  const [cityConfirmDel, setCityConfirmDel] = useState('')
+  const [cityBusy, setCityBusy] = useState(false)
+
   // ---- edit / delete (live only) ----
   const [edit, setEdit] = useState<{ kind: 'site' | 'zone' | 'shelf'; id: string } | null>(null)
   const [eName, setEName] = useState('')
@@ -54,15 +70,27 @@ export default function Locations() {
       if (n) setRemote(n)
     }
   }
+  const refetchCities = async () => {
+    if (!token) return
+    const res = await getCities(token)
+    if (res.ok) {
+      const n = normalizeCities(res.data)
+      if (n) setCities(n)
+    }
+  }
   useEffect(() => {
     if (!liveLoc || !token) return
     let cancelled = false
     ;(async () => {
-      const res = await getLocations(token)
+      const [locRes, cityRes] = await Promise.all([getLocations(token), getCities(token)])
       if (cancelled) return
-      if (res.ok) {
-        const n = normalizeLocations(res.data)
+      if (locRes.ok) {
+        const n = normalizeLocations(locRes.data)
         if (n) setRemote(n)
+      }
+      if (cityRes.ok) {
+        const n = normalizeCities(cityRes.data)
+        if (n) setCities(n)
       }
       setLoading(false)
     })()
@@ -70,6 +98,51 @@ export default function Locations() {
       cancelled = true
     }
   }, [liveLoc, token])
+
+  // ---- city create / rename / delete ----
+  const addCity = async () => {
+    const n = cityName.trim()
+    if (!n || cityBusy || !token) return
+    setCityBusy(true)
+    const res = await createCity(token, { name: n })
+    setCityBusy(false)
+    if (res.ok) {
+      setCityAdding(false)
+      setCityName('')
+      await refetchCities()
+      p.toast(ar ? 'تمت إضافة المدينة' : 'City added')
+    } else {
+      p.toast(res.error || (ar ? 'تعذّر الحفظ' : 'Could not save'))
+    }
+  }
+  const saveCityEdit = async () => {
+    const n = cityEditName.trim()
+    if (!n || cityBusy || !token) return
+    setCityBusy(true)
+    const res = await updateCity(token, { city_id: Number(cityEditId), name: n })
+    setCityBusy(false)
+    if (res.ok) {
+      setCityEditId('')
+      await refetchCities()
+      p.toast(t.updated)
+    } else {
+      p.toast(res.error || (ar ? 'تعذّر الحفظ' : 'Could not save'))
+    }
+  }
+  const removeCity = async (id: string) => {
+    if (!token || cityBusy) return
+    setCityBusy(true)
+    const res = await deleteCity(token, Number(id))
+    setCityBusy(false)
+    setCityConfirmDel('')
+    if (res.ok) {
+      await refetchCities()
+      p.toast(t.deleted)
+    } else {
+      // 409 (city still has sites) surfaces its message here
+      p.toast(res.error || (ar ? 'تعذّر الحذف' : 'Could not delete'))
+    }
+  }
 
   const using = liveLoc && remote !== null
 
@@ -307,6 +380,72 @@ export default function Locations() {
         <p style={{ color: '#5E7686', fontSize: 14, margin: '5px 0 0' }}>{t.locationsSub}</p>
       </div>
 
+      {using && (
+        <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: '18px 22px', marginBottom: 18 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: cities.length || cityAdding ? 14 : 0 }}>
+            <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ width: 30, height: 30, borderRadius: 8, background: '#E9F6FC', color: accentDark, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                <IconGlobe size={16} stroke={accentDark} />
+              </span>
+              {ar ? 'المدن' : 'Cities'}
+            </h2>
+            {canManage && !cityAdding && (
+              <button onClick={() => { setCityName(''); setCityConfirmDel(''); setCityAdding(true) }} style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 12.5, padding: '7px 13px', borderRadius: 8, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <IconPlus size={13} width={2.4} />
+                {ar ? 'إضافة مدينة' : 'Add city'}
+              </button>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {canManage && cityAdding && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <input value={cityName} onChange={(e) => setCityName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addCity(); if (e.key === 'Escape') setCityAdding(false) }} placeholder={ar ? 'اسم المدينة' : 'City name'} autoFocus style={{ ...editInput, width: 150 }} />
+                <button onClick={addCity} disabled={cityBusy || !cityName.trim()} style={{ ...ghostBtn, border: 'none', background: accent, color: '#042331', opacity: cityBusy || !cityName.trim() ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 5 }}>{cityBusy && <Spinner size={11} />}{t.add}</button>
+                <button onClick={() => setCityAdding(false)} style={ghostBtn}>{t.cancel}</button>
+              </span>
+            )}
+            {cities.map((c) => {
+              const editing = cityEditId === c.id
+              if (editing) {
+                return (
+                  <span key={c.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <input value={cityEditName} onChange={(e) => setCityEditName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') saveCityEdit(); if (e.key === 'Escape') setCityEditId('') }} autoFocus style={{ ...editInput, width: 150 }} />
+                    <button onClick={saveCityEdit} disabled={cityBusy || !cityEditName.trim()} style={{ ...ghostBtn, border: 'none', background: accent, color: '#042331', opacity: cityBusy || !cityEditName.trim() ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 5 }}>{cityBusy && <Spinner size={11} />}{t.save}</button>
+                    <button onClick={() => setCityEditId('')} style={ghostBtn}>{t.cancel}</button>
+                  </span>
+                )
+              }
+              if (cityConfirmDel === c.id) {
+                return (
+                  <span key={c.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: '#FBEDED', border: '1px solid #f0c9c9', borderRadius: 999, padding: '4px 6px 4px 12px' }}>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a' }}>{c.name}</span>
+                    <button onClick={() => removeCity(c.id)} disabled={cityBusy} style={{ ...ghostBtn, border: 'none', background: '#C23B3B', color: '#fff', display: 'inline-flex', alignItems: 'center', gap: 5 }}>{cityBusy && <Spinner size={11} />}{t.delete}</button>
+                    <button onClick={() => setCityConfirmDel('')} style={ghostBtn}>{t.cancel}</button>
+                  </span>
+                )
+              }
+              return (
+                <span key={c.id} className="rp-loc-actions" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, background: '#F4F8FA', border: '1px solid #E2E9EE', borderRadius: 999, padding: '6px 8px 6px 14px' }}>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a' }}>{c.name}</span>
+                  {canManage && (
+                    <span style={{ display: 'inline-flex', gap: 4 }}>
+                      <button onClick={() => { setCityConfirmDel(''); setCityEditId(c.id); setCityEditName(c.name) }} title={t.edit} aria-label={t.edit} className="rp-icon-btn" style={{ ...iconBtn, width: 24, height: 24 }}>
+                        <IconPencil size={12} stroke="#5b7280" />
+                      </button>
+                      <button onClick={() => { setCityEditId(''); setCityConfirmDel(c.id) }} title={t.delete} aria-label={t.delete} className="rp-icon-btn" style={{ ...iconBtn, width: 24, height: 24 }}>
+                        <IconTrash size={12} stroke="#C23B3B" />
+                      </button>
+                    </span>
+                  )}
+                </span>
+              )
+            })}
+            {cities.length === 0 && !cityAdding && <span style={{ fontSize: 13, color: '#9aabb6' }}>{ar ? 'لا توجد مدن بعد' : 'No cities yet'}</span>}
+          </div>
+        </div>
+      )}
+
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
         {sitesView.map((site) => (
           <div key={site.id} style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, overflow: 'hidden' }}>
@@ -314,7 +453,9 @@ export default function Locations() {
               <div style={{ padding: '16px 22px', borderBottom: '1px solid #EEF2F5', background: '#F4FBFE', display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <input value={eName} onChange={(e) => setEName(e.target.value)} placeholder={t.siteName} autoFocus style={{ ...editInput, flex: 2, minWidth: 160 }} />
-                  <input value={eCity} onChange={(e) => setECity(e.target.value)} placeholder={t.city} style={{ ...editInput, flex: 1, minWidth: 120 }} />
+                  <div style={{ flex: 1, minWidth: 140 }}>
+                    <SearchSelect ar={ar} overlay value={eCity} onChange={setECity} placeholder={t.city} options={cities.map((c) => ({ id: c.name, label: c.name }))} />
+                  </div>
                   <input value={eFeatures} onChange={(e) => setEFeatures(e.target.value)} placeholder={ar ? 'الميزات' : 'Features'} style={{ ...editInput, flex: 2, minWidth: 160 }} />
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>{editActions}</div>
@@ -431,7 +572,9 @@ export default function Locations() {
               <input value={state.addVal} onChange={(e) => p.setAddVal(e.target.value)} onKeyDown={onAddKey} placeholder={t.siteName} autoFocus style={{ flex: 2, minWidth: 180, height: 40, border: '1px solid #E2E9EE', borderRadius: 9, padding: '0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', outline: 'none' }} />
               {liveLoc && (
                 <>
-                  <input value={siteCity} onChange={(e) => setSiteCity(e.target.value)} onKeyDown={onAddKey} placeholder={t.city} style={{ flex: 1, minWidth: 130, height: 40, border: '1px solid #E2E9EE', borderRadius: 9, padding: '0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', outline: 'none' }} />
+                  <div style={{ flex: 1, minWidth: 150 }}>
+                    <SearchSelect ar={ar} overlay value={siteCity} onChange={setSiteCity} placeholder={cities.length === 0 ? (ar ? 'أضف مدينة أولًا' : 'Add a city first') : t.city} options={cities.map((c) => ({ id: c.name, label: c.name }))} />
+                  </div>
                   <input value={siteFeatures} onChange={(e) => setSiteFeatures(e.target.value)} onKeyDown={onAddKey} placeholder={ar ? 'الميزات (اختياري)' : 'Features (optional)'} style={{ flex: 2, minWidth: 180, height: 40, border: '1px solid #E2E9EE', borderRadius: 9, padding: '0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', outline: 'none' }} />
                 </>
               )}
@@ -465,7 +608,8 @@ export default function Locations() {
                   key={pu.id}
                   className="rp-portable"
                   onClick={() => {
-                    p.patch({ storageFilter: 'portable', locFilter: 'all', query: pu.query })
+                    // filter the catalog to this unit client-side (the server can't search by unit ref)
+                    p.patch({ storageFilter: 'portable', locFilter: 'all', query: '', unitFilter: pu.query })
                     p.go('catalog')
                   }}
                   style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, overflow: 'hidden', cursor: 'pointer' }}

@@ -32,7 +32,7 @@ import {
   type Site,
 } from './data'
 import { useViewport } from './useViewport'
-import { API_ENABLED, createUser, mapRole, requestLoginOtp, setUserActive, updateUser, verifyLoginOtp } from './api'
+import { API_ENABLED, createUser, mapRole, positionFromRole, requestLoginOtp, setUserActive, updateUser, verifyLoginOtp } from './api'
 
 type AddLevel = 'site' | 'zone' | 'shelf' | null
 
@@ -56,6 +56,7 @@ export interface PortalState {
   locFilter: string
   storageFilter: string
   cityFilter: string
+  unitFilter: string // portable-unit reference to narrow the catalog to (from Locations → View inventory)
   flowStatusPreset: string | null // one-shot status filter applied when a flow screen mounts
   extraLocs: Record<string, LocMeta>
   extraSites: Site[]
@@ -148,6 +149,7 @@ function initialState(defaultLang: Lang): PortalState {
     locFilter: 'all',
     storageFilter: 'all',
     cityFilter: 'all',
+    unitFilter: '',
     flowStatusPreset: null,
     extraLocs: {},
     extraSites: [],
@@ -830,7 +832,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
       const res = await createUser(token, {
         name,
         email,
-        position: state.uRole,
+        position: positionFromRole(state.uRole),
         phone: `966${number}`,
         country_code: '966',
         number,
@@ -880,7 +882,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
     const token = state.session?.token
     if (API_ENABLED && token && state.eUserId) {
       patch({ savingUser: true })
-      const res = await updateUser(token, { user_id: state.eUserId, name, position: state.eRole, email, phone: `966${number}` })
+      const res = await updateUser(token, { user_id: state.eUserId, name, position: positionFromRole(state.eRole), email, phone: `966${number}` })
       patch({ savingUser: false })
       if (res.ok) {
         patch({ editingUserId: null })

@@ -1,14 +1,23 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { CATAR } from '../../portal/data'
-import { getCatalog, normalizeCatalog, type CatalogPage } from '../../portal/api'
+import { getCatalog, getCatalogItem, normalizeCatalog, normalizeItem, type CatalogPage } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
-import { IconCatalog, IconPinSmall, IconSearch } from '../../portal/icons'
+import { IconCatalog, IconChevronDown, IconPinSmall, IconSearch } from '../../portal/icons'
 import Pagination from '../Pagination'
 import { usePaged } from '../usePaged'
 
 // minmax(0,…) keeps every fr track sized by its share (not its longest cell) so
 // rows stay aligned and long values ellipsis instead of widening the column.
-const GRID = 'minmax(0,1.7fr) minmax(0,0.9fr) minmax(0,1.15fr) minmax(0,0.8fr) minmax(0,0.85fr) minmax(0,0.7fr) 22px'
+const GRID = 'minmax(0,1.7fr) minmax(0,0.9fr) minmax(0,1.15fr) minmax(0,0.8fr) minmax(0,0.85fr) minmax(0,0.7fr) 30px'
+
+type LocRow = { place: string; qty: number }
+
+// Full "City · Site · Zone · Shelf" path for a stock-by-location entry.
+function locPath(l: { full: string; city: string; site: string; zone: string; shelf: string }): string {
+  const full = (l.full || '').trim()
+  if (full) return full.replace(/\s*\/\s*/g, ' · ')
+  return [l.city, l.site, l.zone, l.shelf].filter(Boolean).join(' · ') || l.shelf || '—'
+}
 const PAGE_SIZE = 8
 const API_PAGE_SIZE = 20
 
@@ -23,6 +32,7 @@ interface Row {
   qty: string
   uom: string
   open?: () => void
+  expandId?: string // backend item id — enables the per-location expand
 }
 
 export default function Catalog() {
@@ -90,8 +100,16 @@ export default function Catalog() {
     color: isPort ? '#6A4BA8' : '#3A6480',
   })
 
+  // portable-unit scope from Locations → "View inventory": the backend can't search
+  // by unit reference, so narrow the fetched portable items to the unit client-side.
+  const unitFilter = state.unitFilter.trim().toLowerCase()
+  const remoteItems =
+    usingRemote && unitFilter
+      ? remote!.items.filter((it) => `${it.location} ${it.name} ${it.code} ${it.city}`.toLowerCase().includes(unitFilter))
+      : remote?.items ?? []
+
   const rows: Row[] = usingRemote
-    ? remote!.items.map((it) => ({
+    ? remoteItems.map((it) => ({
         key: it.id || it.code,
         name: it.name,
         code: it.code,
@@ -102,6 +120,7 @@ export default function Catalog() {
         qty: String(it.qty),
         uom: it.uom,
         open: it.id ? () => p.openItem(it.id, true) : undefined,
+        expandId: it.id || undefined,
       }))
     : paged.pageItems.map((i) => ({
         key: i.id,
@@ -116,7 +135,30 @@ export default function Catalog() {
         open: () => p.openItem(i.id),
       }))
 
-  const count = usingRemote ? remote!.total : catalog.length
+  const count = usingRemote ? (unitFilter ? remoteItems.length : remote!.total) : catalog.length
+
+  // ---- per-row stock-by-location expansion (lazy-fetched, live only) ----
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [locCache, setLocCache] = useState<Record<string, LocRow[] | 'loading' | 'error'>>({})
+  const toggleExpand = (id: string) => {
+    setExpanded((prev) => {
+      const n = new Set(prev)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+    if (locCache[id] || !token) return
+    setLocCache((prev) => ({ ...prev, [id]: 'loading' }))
+    getCatalogItem(token, id).then((res) => {
+      const detail = res.ok ? normalizeItem(res.data) : null
+      if (!detail) {
+        setLocCache((prev) => ({ ...prev, [id]: 'error' }))
+        return
+      }
+      const list: LocRow[] = detail.stockByLocation.filter((l) => l.qty > 0).map((l) => ({ place: locPath(l), qty: l.qty }))
+      setLocCache((prev) => ({ ...prev, [id]: list }))
+    })
+  }
 
   const cityOptions = [{ id: 'all', label: t.allCities }].concat(cities.map((c) => ({ id: c.key, label: c.label })))
   const locOptions = [{ id: 'all', label: ar ? 'كل المواقع' : 'All locations' }].concat(
@@ -170,11 +212,20 @@ export default function Catalog() {
             </select>
           </>
         )}
-        <select value={state.storageFilter} onChange={(e) => { p.patch({ storageFilter: e.target.value }); setApiPage(1) }} style={{ ...selectStyle, minWidth: 150 }}>
+        <select value={state.storageFilter} onChange={(e) => { p.patch({ storageFilter: e.target.value, unitFilter: '' }); setApiPage(1) }} style={{ ...selectStyle, minWidth: 150 }}>
           {storageOptions.map((o) => (
             <option key={o.id} value={o.id}>{o.label}</option>
           ))}
         </select>
+        {unitFilter && (
+          <button
+            onClick={() => p.patch({ unitFilter: '' })}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 8, height: 42, padding: '0 12px 0 14px', border: '1px solid #cdbdf0', background: '#F5F1FC', color: '#6A4BA8', fontSize: 13, fontWeight: 600, borderRadius: 10, cursor: 'pointer' }}
+          >
+            {state.unitFilter}
+            <span style={{ fontSize: 15, lineHeight: 1 }}>×</span>
+          </button>
+        )}
       </div>
 
       <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, overflow: 'hidden' }}>
@@ -216,14 +267,16 @@ export default function Catalog() {
         ) : (
           rows.map((r) => {
             const sg = storageBadge(r.portable)
+            const isOpen = !!r.expandId && expanded.has(r.expandId)
+            const cached = r.expandId ? locCache[r.expandId] : undefined
             return (
+              <Fragment key={r.key}>
               <div
-                key={r.key}
                 className={r.open ? 'rp-row' : undefined}
                 onClick={r.open}
                 style={{
                   display: 'grid', gridTemplateColumns: GRID, gap: 14, padding: '13px 20px',
-                  borderBottom: '1px solid #F2F5F7', alignItems: 'center', cursor: r.open ? 'pointer' : 'default',
+                  borderBottom: isOpen ? 'none' : '1px solid #F2F5F7', alignItems: 'center', cursor: r.open ? 'pointer' : 'default',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 13, minWidth: 0 }}>
@@ -257,8 +310,51 @@ export default function Catalog() {
                   <span style={{ fontSize: 16, fontWeight: 700, color: '#1c3a4a', fontVariantNumeric: 'tabular-nums' }}>{r.qty}</span>
                   <span style={{ fontSize: 11, color: '#aab9c2' }}>{r.uom}</span>
                 </span>
-                <span style={{ color: '#c2d0da', fontSize: 17, textAlign: 'end' }}>{r.open ? chevron : ''}</span>
+                <span style={{ textAlign: 'end' }}>
+                  {r.expandId ? (
+                    <button
+                      onClick={(e) => { e.stopPropagation(); toggleExpand(r.expandId!) }}
+                      title={t.stockByLocation}
+                      aria-label={t.stockByLocation}
+                      className="rp-icon-btn"
+                      style={{ width: 26, height: 26, borderRadius: 6, border: '1px solid #E2E9EE', background: '#fff', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0, transform: isOpen ? 'rotate(180deg)' : 'none', transition: 'transform .15s' }}
+                    >
+                      <IconChevronDown />
+                    </button>
+                  ) : (
+                    <span style={{ color: '#c2d0da', fontSize: 17 }}>{r.open ? chevron : ''}</span>
+                  )}
+                </span>
               </div>
+              {isOpen && (
+                <div style={{ padding: '8px 20px 14px 73px', borderBottom: '1px solid #F2F5F7', background: '#FBFCFD' }}>
+                  {cached === 'loading' ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {[0, 1].map((i) => (
+                        <span key={i} className="rp-skel" style={{ height: 38, borderRadius: 8 }} />
+                      ))}
+                    </div>
+                  ) : !Array.isArray(cached) || cached.length === 0 ? (
+                    <div style={{ fontSize: 12.5, color: '#9aabb6', padding: '4px 0' }}>{cached === 'error' ? t.noData : `${t.stockByLocation}: ${r.location || '—'}`}</div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {cached.map((l, i) => (
+                        <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '8px 12px', background: '#fff', border: '1px solid #EDF1F4', borderRadius: 8 }}>
+                          <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                            <IconPinSmall style={{ flexShrink: 0 }} />
+                            <span style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{l.place}</span>
+                          </span>
+                          <span style={{ flexShrink: 0 }}>
+                            <span style={{ fontSize: 14.5, fontWeight: 700, color: '#1c3a4a', fontVariantNumeric: 'tabular-nums' }}>{l.qty}</span>
+                            <span style={{ fontSize: 11, color: '#aab9c2', marginInlineStart: 4 }}>{r.uom}</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              </Fragment>
             )
           })
         )}

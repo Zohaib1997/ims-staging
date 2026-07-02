@@ -11,77 +11,8 @@ export default function Login() {
 
   return (
     <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-      {/* ---- left hero panel (desktop only) ---- */}
-      {!mobile && (
-      <div
-        style={{
-          flex: 1.05,
-          background: '#0B2A3B',
-          color: '#fff',
-          padding: '64px 72px',
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'space-between',
-          position: 'relative',
-          overflow: 'hidden',
-        }}
-      >
-        <div
-          style={{
-            position: 'absolute',
-            top: -120,
-            insetInlineEnd: -80,
-            width: 420,
-            height: 420,
-            borderRadius: '50%',
-            background: 'radial-gradient(circle at center, rgba(0,174,239,0.22), transparent 70%)',
-          }}
-        />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, position: 'relative' }}>
-          <div
-            style={{
-              width: 46, height: 46, borderRadius: 11, background: accent,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontWeight: 700, fontSize: 22, color: '#042331',
-            }}
-          >
-            W
-          </div>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 18, letterSpacing: '.2px' }}>WheeKeep</div>
-            <div style={{ fontSize: 12, color: '#8fb6c9', letterSpacing: '.3px' }}>
-              Custody &amp; Inventory Platform
-            </div>
-          </div>
-        </div>
-
-        <div style={{ position: 'relative' }}>
-          <div
-            style={{
-              display: 'inline-flex', alignItems: 'center', gap: 8, padding: '6px 13px',
-              border: '1px solid rgba(255,255,255,0.18)', borderRadius: 999, fontSize: 12,
-              color: '#b9d4e0', marginBottom: 26,
-            }}
-          >
-            <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#2fd28a' }} />
-            {t.govSecure}
-          </div>
-          <h1 style={{ fontSize: 40, lineHeight: 1.15, margin: '0 0 16px', fontWeight: 700, maxWidth: '13ch' }}>
-            {t.loginHeadline}
-          </h1>
-          <p style={{ fontSize: 16, lineHeight: 1.6, color: '#a7c3d1', margin: 0, maxWidth: '42ch' }}>
-            {t.loginSub}
-          </p>
-          <div style={{ display: 'flex', gap: 30, marginTop: 40 }}>
-            <Stat value="2,481" label={t.statItems} />
-            <Stat value="100%" label={t.statAudited} />
-            <Stat value="5" label={t.statSites} />
-          </div>
-        </div>
-
-        <div style={{ position: 'relative', fontSize: 12, color: '#6f93a4' }}>{t.loginFooter}</div>
-      </div>
-      )}
+      {/* ---- left brand panel (desktop only) ---- */}
+      {!mobile && <BrandPanel />}
 
       {/* ---- right panel: role / email / otp ---- */}
       <div
@@ -91,13 +22,10 @@ export default function Login() {
         }}
       >
         {mobile && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 28 }}>
-            <div style={{ width: 40, height: 40, borderRadius: 10, background: accent, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 19, color: '#042331' }}>
-              W
-            </div>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 16, color: '#0B2A3B' }}>WheeKeep</div>
-              <div style={{ fontSize: 11.5, color: '#7e93a0' }}>Custody &amp; Inventory Platform</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 30 }}>
+            <Wordmark size={26} />
+            <div style={{ fontSize: 10.5, letterSpacing: 1.6, color: '#7e93a0', fontWeight: 600, alignSelf: 'flex-end', paddingBottom: 3 }}>
+              INVENTORY<br />MANAGEMENT
             </div>
           </div>
         )}
@@ -262,11 +190,83 @@ export default function Login() {
   )
 }
 
-function Stat({ value, label }: { value: string; label: string }) {
+// brand palette for the WheeKeep wordmark / cover
+const LOGO_BLUE = '#4FA0D6'
+const LOGO_YELLOW = '#F4B73D'
+
+// The stacked "WHEE / KEEP" wordmark with the yellow corner accents.
+function Wordmark({ size = 54 }: { size?: number }) {
+  const bracket = Math.round(size * 0.4)
+  const w = Math.max(3, Math.round(size * 0.075))
+  const word: React.CSSProperties = { fontSize: size, fontWeight: 800, lineHeight: 0.98, letterSpacing: size * 0.02, color: LOGO_BLUE }
   return (
-    <div>
-      <div style={{ fontSize: 26, fontWeight: 700 }}>{value}</div>
-      <div style={{ fontSize: 12.5, color: '#8fb6c9' }}>{label}</div>
+    <div style={{ position: 'relative', display: 'inline-block' }} dir="ltr">
+      <div style={word}>WHEE</div>
+      <span style={{ position: 'absolute', top: -w, right: -bracket * 0.7, width: bracket, height: bracket, borderTop: `${w}px solid ${LOGO_YELLOW}`, borderRight: `${w}px solid ${LOGO_YELLOW}` }} />
+      <div style={{ ...word, marginTop: size * 0.06 }}>KEEP</div>
+      <span style={{ position: 'absolute', bottom: -w, left: -bracket * 0.7, width: bracket, height: bracket, borderBottom: `${w}px solid ${LOGO_YELLOW}`, borderLeft: `${w}px solid ${LOGO_YELLOW}` }} />
+    </div>
+  )
+}
+
+function BrandPanel() {
+  return (
+    <div
+      dir="ltr"
+      style={{
+        flex: 1.05,
+        background: 'radial-gradient(130% 110% at 82% 12%, #21506b 0%, #123347 42%, #0a2230 100%)',
+        color: '#fff',
+        padding: '64px 72px',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        position: 'relative',
+        overflow: 'hidden',
+      }}
+    >
+      {/* faint stacked-box graphic, bottom-right */}
+      <svg
+        viewBox="0 0 320 300"
+        style={{ position: 'absolute', bottom: 40, right: 30, width: 380, height: 360, opacity: 0.5, pointerEvents: 'none' }}
+        fill="none"
+        stroke="rgba(255,255,255,0.07)"
+        strokeWidth="2"
+      >
+        <rect x="70" y="10" width="120" height="120" rx="12" />
+        <rect x="10" y="150" width="120" height="120" rx="12" />
+        <rect x="140" y="150" width="120" height="120" rx="12" />
+        <rect x="200" y="40" width="110" height="110" rx="12" />
+      </svg>
+
+      {/* logo + platform label */}
+      <div style={{ position: 'relative' }}>
+        <Wordmark size={56} />
+        <div style={{ marginTop: 18, fontSize: 13, letterSpacing: 3.5, color: '#6E8A9C', fontWeight: 600 }}>
+          INVENTORY MANAGEMENT PLATFORM
+        </div>
+      </div>
+
+      {/* headline block */}
+      <div style={{ position: 'relative', maxWidth: 560 }}>
+        <div style={{ color: '#4FA3DD', fontWeight: 700, fontSize: 23, letterSpacing: 0.2, marginBottom: 22 }}>
+          Whee deliver · Whee pack · Whee store
+        </div>
+        <h1 style={{ color: '#fff', fontWeight: 800, fontSize: 35, lineHeight: 1.18, margin: '0 0 6px' }}>
+          Storage, When &amp; Where You Need It.
+        </h1>
+        <div style={{ color: '#6B8294', fontWeight: 800, fontSize: 31, lineHeight: 1.18 }}>
+          Monthly rental. Made Easy. Made Simple.
+        </div>
+      </div>
+
+      {/* footer */}
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 10, fontSize: 14, color: '#5E7689' }}>
+        <svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="#5E7689" strokeWidth="1.4">
+          <path d="M8 1l6.5 3.75v8.5L8 17l-6.5-3.75v-8.5L8 1z" />
+        </svg>
+        A WheeKeep Inventory Management platform
+      </div>
     </div>
   )
 }

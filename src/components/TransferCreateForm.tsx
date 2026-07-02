@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   createTransfer,
   getCatalog,
@@ -19,9 +19,22 @@ const inputBase: CSSProperties = {
   fontSize: 13.5, color: '#112A38', background: '#F8FAFB', outline: 'none',
 }
 
-interface ShelfOpt {
-  id: string
-  label: string
+// stock at one shelf for one item — values of the shelf → items index
+type ShelfStock = { item: CatalogItem; qty: number }
+
+// Session-lived cache of each item's per-shelf stock (shelf id → qty), keyed by
+// item id. The catalog has no working shelf filter, so we derive shelf membership
+// from item details — an expensive fan-out we pay for once, not on every modal open.
+const stockCache = new Map<string, { shelfId: string; qty: number }[]>()
+
+// Run async tasks with bounded concurrency so we don't fire dozens of heavy
+// (photo-laden) detail requests at once.
+async function pooled<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) await fn(items[next++])
+  })
+  await Promise.all(workers)
 }
 
 function Label({ children, hint }: { children: React.ReactNode; hint?: string }) {
@@ -33,100 +46,172 @@ function Label({ children, hint }: { children: React.ReactNode; hint?: string })
   )
 }
 
+function SectionHeading({ children }: { children: React.ReactNode }) {
+  return <h3 style={{ fontSize: 13, fontWeight: 700, color: '#1c3a4a', textTransform: 'uppercase', letterSpacing: '.4px', margin: '4px 0 -4px' }}>{children}</h3>
+}
+
 export default function TransferCreateForm() {
   const p = usePortal()
   const { ar, t, accent } = p
   const token = p.state.session?.token as string
 
-  const [items, setItems] = useState<CatalogItem[]>([])
   const [warehouses, setWarehouses] = useState<LocSite[]>([])
-  const [shelves, setShelves] = useState<ShelfOpt[]>([]) // flat — for the From-shelf label
-  const [optsLoading, setOptsLoading] = useState(true)
-  const [itemId, setItemId] = useState('')
-  const [fromShelf, setFromShelf] = useState('') // the source shelf (selectable when item is in several)
-  const [fromLocs, setFromLocs] = useState<{ id: string; label: string; qty: number }[]>([]) // where the item is stocked
-  const [itemQty, setItemQty] = useState(0) // total on hand (fallback)
-  const [fromLabelFallback, setFromLabelFallback] = useState('')
-  const [toSiteId, setToSiteId] = useState('')
+  // shelf id → items stocked there (with per-shelf qty). The catalog has no working
+  // shelf filter, so we build this from each warehouse item's stock_by_location.
+  const [shelfIndex, setShelfIndex] = useState<Record<string, ShelfStock[]>>({})
+  const [optsLoading, setOptsLoading] = useState(true) // gates the whole modal (fast — locations only)
+  const [itemsLoading, setItemsLoading] = useState(true) // gates only the item dropdown (the shelf-index fan-out)
+  const touched = useRef(false) // true once the user changes a location picker
+  // From location cascade
+  const [fromCity, setFromCity] = useState('')
+  const [fromSite, setFromSite] = useState('')
+  const [fromShelf, setFromShelf] = useState('')
+  // To location cascade
+  const [toCity, setToCity] = useState('')
+  const [toSite, setToSite] = useState('')
   const [toShelf, setToShelf] = useState('')
+  const [itemId, setItemId] = useState('')
   const [qty, setQty] = useState('1')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  // load items (with stock) and the warehouse hierarchy
+  // warehouse hierarchy + shelf → items index. The location cascades only need the
+  // (fast) locations call, so we open the modal on that and build the item index —
+  // an item-detail fan-out with no working shelf filter — in the background.
   useEffect(() => {
     let cancelled = false
+    // first shelf in the hierarchy, optionally excluding one / requiring stock
+    const firstShelf = (whs: LocSite[], opts?: { exclude?: string; index?: Record<string, ShelfStock[]> }) => {
+      for (const s of whs)
+        for (const z of s.zones)
+          for (const h of z.shelves) {
+            if (opts?.exclude && h.id === opts.exclude) continue
+            if (opts?.index && !opts.index[h.id]?.length) continue
+            return { city: s.city, siteId: s.id, shelfId: h.id }
+          }
+      return null
+    }
     ;(async () => {
-      const [cat, locRes] = await Promise.all([
-        getCatalog(token, { page: 1, page_size: 100, search: '' }),
+      const [locRes, catRes] = await Promise.all([
         getLocations(token),
+        getCatalog(token, { page: 1, page_size: 500, search: '', storage: 'warehouse' }),
       ])
       if (cancelled) return
-      // only items with stock can be transferred — hide out-of-stock entirely
-      const list = ((cat.ok && normalizeCatalog(cat.data)?.items) || []).filter((i) => i.qty > 0)
-      setItems(list)
-      setItemId(list[0]?.id ?? '')
-      const locs = (locRes.ok && normalizeLocations(locRes.data)) || null
+      const locs = locRes.ok ? normalizeLocations(locRes.data) : null
       const whs = locs?.warehouses ?? []
-      const flat: ShelfOpt[] = []
-      whs.forEach((s) =>
-        s.zones.forEach((z) =>
-          z.shelves.forEach((h) => flat.push({ id: h.id, label: `${s.name} · ${z.name} · ${h.name}` })),
-        ),
-      )
+      // only items with stock can be a transfer source — skip zero-on-hand entirely
+      const list = ((catRes.ok && normalizeCatalog(catRes.data)?.items) || []).filter((i) => i.qty > 0)
+
+      // --- open the modal now, with the cascade defaulted from the hierarchy ---
+      const df = firstShelf(whs)
+      const dt = firstShelf(whs, { exclude: df?.shelfId })
       setWarehouses(whs)
-      setShelves(flat)
-      setToSiteId(whs[0]?.id ?? '')
+      setFromCity(df?.city ?? whs[0]?.city ?? '')
+      setFromSite(df?.siteId ?? whs[0]?.id ?? '')
+      setFromShelf(df?.shelfId ?? '')
+      setToCity(dt?.city ?? whs[0]?.city ?? '')
+      setToSite(dt?.siteId ?? whs[0]?.id ?? '')
+      setToShelf(dt?.shelfId ?? '')
       setOptsLoading(false)
+
+      // --- background: fetch uncached item details (throttled) and build the index ---
+      const missing = list.filter((it) => !stockCache.has(it.id))
+      await pooled(missing, 6, async (it) => {
+        const r = await getCatalogItem(token, it.id)
+        const d = r.ok ? normalizeItem(r.data) : null
+        stockCache.set(
+          it.id,
+          (d?.stockByLocation ?? []).filter((l) => l.shelfId && l.qty > 0).map((l) => ({ shelfId: l.shelfId, qty: l.qty })),
+        )
+      })
+      if (cancelled) return
+      const index: Record<string, ShelfStock[]> = {}
+      for (const it of list)
+        for (const l of stockCache.get(it.id) ?? []) (index[l.shelfId] ||= []).push({ item: it, qty: l.qty })
+      setShelfIndex(index)
+      // snap From to the first stocked shelf, unless the user already picked a location
+      if (!touched.current) {
+        const stocked = firstShelf(whs, { index })
+        if (stocked) {
+          setFromCity(stocked.city)
+          setFromSite(stocked.siteId)
+          setFromShelf(stocked.shelfId)
+        }
+      }
+      setItemsLoading(false)
     })()
     return () => {
       cancelled = true
     }
   }, [token])
 
-  // when the item changes, load the shelves it's stocked in (the From options) + on-hand qty
-  useEffect(() => {
-    if (!itemId) return
-    let cancelled = false
-    ;(async () => {
-      const res = await getCatalogItem(token, itemId)
-      if (cancelled) return
-      const detail = res.ok ? normalizeItem(res.data) : null
-      setItemQty(detail?.qty ?? 0)
-      setFromLabelFallback(detail?.location ?? '')
-      // only real shelves with stock can be a transfer source
-      const fl = (detail?.stockByLocation ?? [])
-        .filter((l) => l.qty > 0 && l.shelfId)
-        .map((l) => ({ id: l.shelfId, label: `${l.shelf || '—'} · ${l.qty} ${t.onHand}`, qty: l.qty }))
-      setFromLocs(fl)
-      setFromShelf(fl[0]?.id ?? detail?.shelfId ?? '')
-      setQty('1')
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [itemId, token, t.onHand])
-
-  // ---- To: site → zone · shelf cascade (excluding the From shelf) ----
-  const selectedToSite = warehouses.find((w) => w.id === toSiteId)
-  const toShelfOptions = (selectedToSite?.zones ?? [])
-    .flatMap((z) => z.shelves.map((s) => ({ id: s.id, label: `${z.name} · ${s.name}` })))
-    .filter((o) => o.id !== fromShelf)
-  const pickToSite = (id: string) => {
-    setToSiteId(id)
-    setToShelf('') // let the user choose a zone·shelf in the new site
+  // first shelf of a site that has stock (for the From cascade), or any shelf (for To)
+  const firstShelfOf = (siteId: string, opts?: { stockedOnly?: boolean; exclude?: string }) => {
+    const s = warehouses.find((w) => w.id === siteId)
+    for (const z of s?.zones ?? [])
+      for (const h of z.shelves) {
+        if (opts?.exclude && h.id === opts.exclude) continue
+        if (opts?.stockedOnly && !(shelfIndex[h.id]?.length)) continue
+        return h.id
+      }
+    return ''
   }
 
-  const fromLabel = shelves.find((s) => s.id === fromShelf)?.label || fromLabelFallback || '—'
-  const multiFrom = fromLocs.length > 1
-  const selectedFromLoc = fromLocs.find((l) => l.id === fromShelf)
-  // quantity is capped at the chosen source shelf's stock (else the item's total)
-  const maxQty = selectedFromLoc?.qty ?? itemQty
-  const pickFrom = (id: string) => {
+  const cities = [...new Set(warehouses.map((w) => w.city).filter(Boolean))]
+
+  // ---- From cascade: only shelves that hold stock are valid sources ----
+  const fromSites = warehouses.filter((w) => w.city === fromCity)
+  const fromSiteObj = warehouses.find((w) => w.id === fromSite)
+  const fromShelfOptions = (fromSiteObj?.zones ?? [])
+    .flatMap((z) => z.shelves.map((h) => ({ id: h.id, label: `${z.name} · ${h.name}` })))
+    .filter((o) => (shelfIndex[o.id]?.length ?? 0) > 0)
+  const pickFromCity = (city: string) => {
+    touched.current = true
+    const s = warehouses.find((w) => w.city === city)
+    const sid = s?.id ?? ''
+    setFromCity(city)
+    setFromSite(sid)
+    setFromShelf(firstShelfOf(sid, { stockedOnly: true }))
+  }
+  const pickFromSite = (id: string) => {
+    touched.current = true
+    setFromSite(id)
+    setFromShelf(firstShelfOf(id, { stockedOnly: true }))
+  }
+  const pickFromShelf = (id: string) => {
+    touched.current = true
     setFromShelf(id)
-    setQty('1')
   }
+
+  // ---- To cascade: any shelf can receive (just not the From shelf) ----
+  const toSites = warehouses.filter((w) => w.city === toCity)
+  const toSiteObj = warehouses.find((w) => w.id === toSite)
+  const toShelfOptions = (toSiteObj?.zones ?? [])
+    .flatMap((z) => z.shelves.map((h) => ({ id: h.id, label: `${z.name} · ${h.name}` })))
+    .filter((o) => o.id !== fromShelf)
+  const pickToCity = (city: string) => {
+    const s = warehouses.find((w) => w.city === city)
+    const sid = s?.id ?? ''
+    setToCity(city)
+    setToSite(sid)
+    setToShelf(firstShelfOf(sid, { exclude: fromShelf }))
+  }
+  const pickToSite = (id: string) => {
+    setToSite(id)
+    setToShelf(firstShelfOf(id, { exclude: fromShelf }))
+  }
+
+  // ---- items available at the chosen From shelf ----
+  const shelfItems = useMemo(() => shelfIndex[fromShelf] ?? [], [shelfIndex, fromShelf])
+  // keep a valid item selection as the From shelf changes
+  useEffect(() => {
+    setItemId((prev) => (shelfItems.some((e) => e.item.id === prev) ? prev : shelfItems[0]?.item.id ?? ''))
+  }, [shelfItems])
+
+  const selectedEntry = shelfItems.find((e) => e.item.id === itemId)
+  const selected = selectedEntry?.item
+  const maxQty = selectedEntry?.qty ?? 0
 
   const num = (v: string) => Math.max(0, parseInt(v, 10) || 0)
   const qtyN = num(qty)
@@ -167,44 +252,51 @@ export default function TransferCreateForm() {
 
         {optsLoading ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {Array.from({ length: 4 }).map((_, i) => (
+            {Array.from({ length: 5 }).map((_, i) => (
               <span key={i} className="rp-skel" style={{ height: 44, borderRadius: 10 }} />
             ))}
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <SectionHeading>{ar ? 'الموقع المصدر' : 'From location'}</SectionHeading>
+            <div>
+              <Label hint={ar ? 'من أين يُنقل' : 'move from'}>{t.city}</Label>
+              <SearchSelect ar={ar} value={fromCity} onChange={pickFromCity} options={cities.map((c) => ({ id: c, label: c }))} />
+            </div>
+            <div>
+              <Label>{t.site}</Label>
+              <SearchSelect ar={ar} value={fromSite} onChange={pickFromSite} options={fromSites.map((w) => ({ id: w.id, label: w.name }))} />
+            </div>
+            <div>
+              <Label>{`${t.zone} · ${t.shelf}`}</Label>
+              <SearchSelect ar={ar} value={fromShelf} onChange={pickFromShelf} disabled={itemsLoading} placeholder={itemsLoading ? (ar ? 'جارٍ التحميل…' : 'Loading…') : fromShelfOptions.length === 0 ? (ar ? 'لا مخزون في هذا الموقع' : 'No stock at this site') : '—'} options={fromShelfOptions} />
+            </div>
+
+            <SectionHeading>{ar ? 'الموقع الوجهة' : 'To location'}</SectionHeading>
+            <div>
+              <Label hint={ar ? 'إلى أين' : 'move to'}>{t.city}</Label>
+              <SearchSelect ar={ar} value={toCity} onChange={pickToCity} options={cities.map((c) => ({ id: c, label: c }))} />
+            </div>
+            <div>
+              <Label>{t.site}</Label>
+              <SearchSelect ar={ar} value={toSite} onChange={pickToSite} options={toSites.map((w) => ({ id: w.id, label: w.name }))} />
+            </div>
+            <div>
+              <Label>{`${t.zone} · ${t.shelf}`}</Label>
+              <SearchSelect ar={ar} value={toShelf} onChange={setToShelf} options={toShelfOptions} />
+              {sameShelf && <div style={{ fontSize: 11.5, color: '#C23B3B', marginTop: 6 }}>{ar ? 'اختر رفًّا مختلفًا.' : 'Choose a different shelf.'}</div>}
+            </div>
+
             <div>
               <Label>{t.selectItem}</Label>
               <SearchSelect
                 ar={ar}
                 value={itemId}
                 onChange={setItemId}
-                options={items.map((i) => ({ id: i.id, label: `${i.code ? `${i.code} · ` : ''}${i.name} · ${i.qty} ${t.onHand}` }))}
+                disabled={itemsLoading}
+                placeholder={itemsLoading ? (ar ? 'جارٍ تحميل الأصناف…' : 'Loading items…') : shelfItems.length === 0 ? t.noItemsHere : '—'}
+                options={shelfItems.map((e) => ({ id: e.item.id, label: `${e.item.code ? `${e.item.code} · ` : ''}${e.item.name} · ${e.qty} ${t.onHand}` }))}
               />
-            </div>
-
-            <div>
-              <Label hint={multiFrom ? (ar ? 'من أين يُنقل' : 'move from') : undefined}>{t.fromShelf}</Label>
-              {multiFrom ? (
-                // item is stocked in several shelves — let the user pick the source
-                <SearchSelect ar={ar} value={fromShelf} onChange={pickFrom} options={fromLocs} />
-              ) : (
-                // single location — read-only
-                <div style={{ ...inputBase, display: 'flex', alignItems: 'center', background: '#EEF2F5', color: '#5b7280', cursor: 'not-allowed', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {fromLabel}
-                </div>
-              )}
-            </div>
-
-            <div>
-              <Label>{t.toSite}</Label>
-              <SearchSelect ar={ar} value={toSiteId} onChange={pickToSite} options={warehouses.map((w) => ({ id: w.id, label: w.displayName || w.name }))} />
-            </div>
-
-            <div>
-              <Label>{t.toShelf}</Label>
-              <SearchSelect ar={ar} value={toShelf} onChange={setToShelf} options={toShelfOptions} />
-              {sameShelf && <div style={{ fontSize: 11.5, color: '#C23B3B', marginTop: 6 }}>{ar ? 'اختر رفًّا مختلفًا.' : 'Choose a different shelf.'}</div>}
             </div>
 
             <div style={{ width: 160 }}>

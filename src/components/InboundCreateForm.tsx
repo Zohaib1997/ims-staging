@@ -4,6 +4,7 @@ import {
   getCatalog,
   getCategories,
   getLocations,
+  isExpired,
   normalizeCatalog,
   normalizeCategories,
   normalizeLocations,
@@ -19,6 +20,7 @@ import Spinner from './Spinner'
 interface ShelfOpt {
   id: string
   label: string
+  city?: string
 }
 
 const inputBase: CSSProperties = {
@@ -53,9 +55,11 @@ export default function InboundCreateForm() {
   const [color, setColor] = useState('')
   const [serial, setSerial] = useState('')
   const [qty, setQty] = useState('1')
-  // warehouse destination: pick a site, then a combined zone · shelf
+  // warehouse destination: pick a city, then a site in it, then a combined zone · shelf
+  const [cityName, setCityName] = useState('')
   const [siteId, setSiteId] = useState('')
   const [shelfId, setShelfId] = useState('')
+  const [portCity, setPortCity] = useState('')
   const [portableId, setPortableId] = useState('')
   const [photos, setPhotos] = useState<string[]>([])
   const [existingId, setExistingId] = useState('')
@@ -73,14 +77,16 @@ export default function InboundCreateForm() {
       const cs = (catRes.ok && normalizeCategories(catRes.data)) || []
       const loc = locRes.ok ? normalizeLocations(locRes.data) : null
       const whs = loc?.warehouses ?? []
-      const pt: ShelfOpt[] = (loc?.portable ?? []).map((u) => ({ id: u.id, label: [u.name, u.tag, u.city].filter(Boolean).join(' · ') }))
+      const pt: ShelfOpt[] = (loc?.portable ?? []).map((u) => ({ id: u.id, label: [u.name, u.tag].filter(Boolean).join(' · '), city: u.city }))
       const firstSite = whs[0]
       setCats(cs)
       setWarehouses(whs)
       setPortables(pt)
       setCategoryId(cs[0]?.id ?? '')
+      setCityName(firstSite?.city ?? '')
       setSiteId(firstSite?.id ?? '')
       setShelfId(firstSite?.zones[0]?.shelves[0]?.id ?? '')
+      setPortCity(pt[0]?.city ?? '')
       setPortableId(pt[0]?.id ?? '')
       setOptsLoading(false)
     })()
@@ -89,16 +95,33 @@ export default function InboundCreateForm() {
     }
   }, [token])
 
-  // ---- warehouse: pick a site, then a combined zone · shelf ----
+  // ---- warehouse: pick a city, then a site in it, then a combined zone · shelf ----
+  const cities = [...new Set(warehouses.map((w) => w.city).filter(Boolean))]
+  const sitesInCity = warehouses.filter((w) => w.city === cityName)
   const selectedSite = warehouses.find((w) => w.id === siteId)
   // flatten the site's shelves into "Zone · Shelf" options
   const shelfOptions = (selectedSite?.zones ?? []).flatMap((z) => z.shelves.map((s) => ({ id: s.id, label: `${z.name} · ${s.name}` })))
+  const pickCity = (city: string) => {
+    const first = warehouses.find((w) => w.city === city)
+    setCityName(city)
+    setSiteId(first?.id ?? '')
+    setShelfId(first?.zones[0]?.shelves[0]?.id ?? '')
+  }
   const pickSite = (id: string) => {
     const s = warehouses.find((w) => w.id === id)
     setSiteId(id)
     setShelfId(s?.zones[0]?.shelves[0]?.id ?? '')
   }
   const pickShelf = (id: string) => setShelfId(id)
+
+  // ---- portable: pick a city, then a unit in it ----
+  const portCities = [...new Set(portables.map((u) => u.city).filter(Boolean))] as string[]
+  const unitsInCity = portables.filter((u) => (u.city || '') === portCity)
+  const pickPortCity = (city: string) => {
+    const first = portables.find((u) => u.city === city)
+    setPortCity(city)
+    setPortableId(first?.id ?? '')
+  }
 
   // the chosen destination depends on the storage-type tab
   const destId = storageType === 'warehouse' ? shelfId : portableId
@@ -111,10 +134,12 @@ export default function InboundCreateForm() {
     ;(async () => {
       const res = await getCatalog(token, { page: 1, page_size: 100, search: '' })
       if (cancelled) return
-      // hide out-of-stock items from the dropdown
-      const list = ((res.ok && normalizeCatalog(res.data)?.items) || []).filter((i) => i.qty > 0)
+      // check-in ADDS stock, so keep zero-on-hand items too — you can receive stock into them
+      const list = (res.ok && normalizeCatalog(res.data)?.items) || []
       setItems(list)
-      setExistingId(list[0]?.id ?? '')
+      // default to the first non-expired item (expired ones are disabled in the dropdown)
+      const t0 = new Date().toLocaleDateString('en-CA')
+      setExistingId((list.find((i) => !isExpired(i, t0)) || list[0])?.id ?? '')
     })()
     return () => {
       cancelled = true
@@ -130,7 +155,13 @@ export default function InboundCreateForm() {
   // check-in ADDS stock, so quantity is unbounded (the cap only applies to check-out).
   // We still surface current on-hand as an informational hint in existing mode.
   const onHandInfo = mode === 'existing' && selectedItem ? selectedItem.qty : null
-  const lotInvalid = trackExpiry && (!lotNumber.trim() || !lotExpiry)
+  // today as local YYYY-MM-DD — a new lot can't already be expired
+  const today = new Date().toLocaleDateString('en-CA')
+  const lotExpiryValid = !!lotExpiry && lotExpiry >= today
+  // lot number is optional — only the expiry is required for tracked items
+  const lotInvalid = trackExpiry && !lotExpiryValid
+  // fall back to a lot number derived from the expiry date, e.g. LOT-20260630(-01 on collision risk)
+  const lotNumberOrAuto = () => lotNumber.trim() || `LOT-${lotExpiry.replace(/-/g, '')}`
   const invalid =
     qtyN < 1 ||
     !destId ||
@@ -156,7 +187,7 @@ export default function InboundCreateForm() {
       storageType === 'warehouse'
         ? { storage_type: 'warehouse' as const, shelf_id: Number(destId) }
         : { storage_type: 'portable' as const, portable_storage_id: Number(destId) }
-    const lot = trackExpiry ? { lot_number: lotNumber.trim(), lot_expiry: lotExpiry } : {}
+    const lot = trackExpiry ? { lot_number: lotNumberOrAuto(), lot_expiry: lotExpiry } : {}
     const body =
       mode === 'new'
         ? {
@@ -199,8 +230,13 @@ export default function InboundCreateForm() {
       {storageType === 'warehouse' ? (
         <>
           <div>
+            <Label>{t.city}</Label>
+            <SearchSelect ar={ar} value={cityName} onChange={pickCity} options={cities.map((c) => ({ id: c, label: c }))} />
+          </div>
+          <div>
             <Label>{t.site}</Label>
-            <SearchSelect ar={ar} value={siteId} onChange={pickSite} options={warehouses.map((w) => ({ id: w.id, label: w.displayName || w.name }))} />
+            {/* sites are scoped to the chosen city */}
+            <SearchSelect ar={ar} value={siteId} onChange={pickSite} options={sitesInCity.map((w) => ({ id: w.id, label: w.name }))} />
           </div>
           <div>
             <Label>{`${t.zone} · ${t.shelf}`}</Label>
@@ -208,10 +244,17 @@ export default function InboundCreateForm() {
           </div>
         </>
       ) : (
-        <div>
-          <Label>{t.portableStorageLabel}</Label>
-          <SearchSelect ar={ar} value={portableId} onChange={setPortableId} options={portables} />
-        </div>
+        <>
+          <div>
+            <Label>{t.city}</Label>
+            <SearchSelect ar={ar} value={portCity} onChange={pickPortCity} options={portCities.map((c) => ({ id: c, label: c }))} />
+          </div>
+          <div>
+            <Label>{t.portableStorageLabel}</Label>
+            {/* units are scoped to the chosen city */}
+            <SearchSelect ar={ar} value={portableId} onChange={setPortableId} options={unitsInCity} />
+          </div>
+        </>
       )}
     </div>
   )
@@ -296,7 +339,11 @@ export default function InboundCreateForm() {
                     value={existingId}
                     onChange={setExistingId}
                     placeholder={t.noItemsHere}
-                    options={items.map((i) => ({ id: i.id, label: `${i.code ? `${i.code} · ` : ''}${i.name} · ${i.qty} ${t.onHand}` }))}
+                    options={items.map((i) => {
+                      const expired = isExpired(i, today)
+                      const base = `${i.code ? `${i.code} · ` : ''}${i.name} · ${i.qty} ${t.onHand}`
+                      return { id: i.id, label: expired ? `${base} · ${ar ? 'منتهي الصلاحية' : 'Expired'}` : base, disabled: expired }
+                    })}
                   />
                 </div>
                 {destBlock}
@@ -307,12 +354,12 @@ export default function InboundCreateForm() {
             {trackExpiry && (
               <div style={{ display: 'flex', gap: 12 }}>
                 <div style={{ flex: 1 }}>
-                  <Label>{t.lotNumber}</Label>
-                  <input value={lotNumber} onChange={(e) => setLotNumber(e.target.value)} placeholder="LOT-0712" className="rp-input" style={{ ...inputBase, border: `1px solid ${lotNumber.trim() ? '#E2E9EE' : '#E0A6A6'}` }} />
+                  <Label hint={t.optional}>{t.lotNumber}</Label>
+                  <input value={lotNumber} onChange={(e) => setLotNumber(e.target.value)} placeholder={lotExpiry ? `LOT-${lotExpiry.replace(/-/g, '')}` : 'LOT-0712'} className="rp-input" style={{ ...inputBase, border: '1px solid #E2E9EE' }} />
                 </div>
                 <div style={{ flex: 1 }}>
                   <Label>{t.lotExpiry}</Label>
-                  <input type="date" value={lotExpiry} onChange={(e) => setLotExpiry(e.target.value)} className="rp-input" style={{ ...inputBase, border: `1px solid ${lotExpiry ? '#E2E9EE' : '#E0A6A6'}` }} />
+                  <input type="date" min={today} value={lotExpiry} onChange={(e) => setLotExpiry(e.target.value)} className="rp-input" style={{ ...inputBase, border: `1px solid ${lotExpiryValid ? '#E2E9EE' : '#E0A6A6'}` }} />
                 </div>
               </div>
             )}

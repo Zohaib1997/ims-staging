@@ -156,6 +156,12 @@ export function getCategories(token: string): Promise<ApiResult<Record<string, u
 export function createCategory(token: string, body: { name: string; track_expiry: boolean }): Promise<ApiResult<unknown>> {
   return post('/inventory/categories/create', body, token)
 }
+export function updateCategory(token: string, body: { category_id: number; name: string }): Promise<ApiResult<unknown>> {
+  return post('/inventory/categories/update', body, token)
+}
+export function deleteCategory(token: string, categoryId: number): Promise<ApiResult<unknown>> {
+  return post('/inventory/categories/delete', { category_id: categoryId }, token)
+}
 export function normalizeCategories(data: unknown): Category[] | null {
   if (!data || typeof data !== 'object') return null
   const list = (data as Record<string, unknown>).categories
@@ -268,6 +274,8 @@ export interface ReportParams {
   category_id?: number
   status?: string
   location_id?: number
+  date_from?: string // yyyy-mm-dd
+  date_to?: string // yyyy-mm-dd
 }
 export interface ReportColumn {
   key: string
@@ -316,7 +324,17 @@ export async function exportReport(
     return { ok: false, error: e instanceof Error ? e.message : 'Network error' }
   }
 }
-export function normalizeReport(data: unknown): ReportData | null {
+const REPORT_DATE_KEYS = ['date', 'created', 'created_at', 'txn_date', 'movement_date', 'datetime']
+const REPORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+// Render a backend date/datetime as "30 Jun 2026"; leaves unparseable values as-is.
+function fmtReportDate(v: unknown): string {
+  const s = str(v)
+  if (!s) return ''
+  const d = new Date(s.length <= 10 ? `${s}T00:00:00` : s)
+  if (isNaN(d.getTime())) return s
+  return `${d.getDate()} ${REPORT_MONTHS[d.getMonth()]} ${d.getFullYear()}`
+}
+export function normalizeReport(data: unknown, dateLabel = 'Date'): ReportData | null {
   if (!data || typeof data !== 'object') return null
   const d = data as Record<string, unknown>
   const cols = Array.isArray(d.columns) ? d.columns : []
@@ -326,9 +344,15 @@ export function normalizeReport(data: unknown): ReportData | null {
     return { key, label: str(pick(r, ['label', 'name'])) || key }
   })
   const rawRows = Array.isArray(d.rows) ? d.rows : []
+  // the backend sends a per-row `date` that isn't always declared as a column — surface it
+  if (!columns.some((c) => REPORT_DATE_KEYS.includes(c.key))) {
+    const sample = (rawRows.find((r) => r && typeof r === 'object') || {}) as Record<string, unknown>
+    const dateKey = REPORT_DATE_KEYS.find((k) => sample[k] != null)
+    if (dateKey) columns.push({ key: dateKey, label: dateLabel })
+  }
   const rows: string[][] = rawRows.map((raw) => {
     const r = (raw || {}) as Record<string, unknown>
-    return columns.map((c) => str(r[c.key]))
+    return columns.map((c) => (REPORT_DATE_KEYS.includes(c.key) ? fmtReportDate(r[c.key]) : str(r[c.key])))
   })
   return { columns, headers: columns.map((c) => c.label), rows, count: Number(pick(d, ['count', 'total']) ?? rows.length) || rows.length }
 }
@@ -474,6 +498,34 @@ export interface LocationsData {
 
 export function getLocations(token: string): Promise<ApiResult<Record<string, unknown>>> {
   return post('/inventory/locations', {}, token)
+}
+
+// ---- cities (a site is created against one of these) ----
+export interface City {
+  id: string
+  name: string
+}
+export function getCities(token: string): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/locations/cities', {}, token)
+}
+export function createCity(token: string, body: { name: string }): Promise<ApiResult<unknown>> {
+  return post('/inventory/locations/city/create', body, token)
+}
+export function updateCity(token: string, body: { city_id: number; name: string }): Promise<ApiResult<unknown>> {
+  return post('/inventory/locations/city/update', body, token)
+}
+export function deleteCity(token: string, cityId: number): Promise<ApiResult<unknown>> {
+  return post('/inventory/locations/city/delete', { city_id: cityId }, token)
+}
+export function normalizeCities(data: unknown): City[] | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  const list = (d.cities || d.records || d.items || (Array.isArray(d) ? d : null)) as unknown
+  if (!Array.isArray(list)) return null
+  return list.map((raw) => {
+    const r = (raw || {}) as Record<string, unknown>
+    return { id: str(pick(r, ['id', 'city_id'])), name: str(pick(r, ['name', 'display_name', 'city', 'city_name'])) || '—' }
+  })
 }
 export function createSite(token: string, body: { name: string; features: string; city: string }): Promise<ApiResult<unknown>> {
   return post('/inventory/locations/site/create', body, token)
@@ -638,7 +690,8 @@ export interface ItemDetail {
   shelfId: string
   trackExpiry: boolean
   lots: ItemLot[]
-  stockByLocation: { shelfId: string; shelf: string; qty: number }[]
+  portableUnit: string // backend reference of the portable unit (e.g. W12213), when storage is portable
+  stockByLocation: { shelfId: string; shelf: string; zone: string; site: string; city: string; full: string; qty: number }[]
   activity: ItemActivity[]
 }
 
@@ -657,6 +710,8 @@ export interface CatalogItem {
   uom: string
   status: string
   trackExpiry: boolean
+  expiry: string // nearest lot expiry (yyyy-mm-dd), when the backend supplies it
+  expired: boolean // backend-provided expired flag, when present
 }
 export interface CatalogPage {
   items: CatalogItem[]
@@ -680,6 +735,13 @@ function pick(o: Record<string, unknown>, keys: string[]): unknown {
   return undefined
 }
 
+// True when an item's stock is past expiry. Uses the backend `expired` flag when
+// present, else compares the nearest expiry date to `today` (local yyyy-mm-dd).
+export function isExpired(i: { expired?: boolean; expiry?: string }, today: string): boolean {
+  if (i.expired) return true
+  return !!i.expiry && i.expiry < today
+}
+
 export function normalizeCatalog(data: unknown): CatalogPage | null {
   if (!data || typeof data !== 'object') return null
   const d = data as Record<string, unknown>
@@ -700,6 +762,8 @@ export function normalizeCatalog(data: unknown): CatalogPage | null {
       uom: str(pick(r, ['uom', 'unit', 'uom_name'])),
       status: str(pick(r, ['status', 'state'])),
       trackExpiry: !!(r.track_expiry ?? r.tracks_expiry),
+      expiry: str(pick(r, ['nearest_expiry_date', 'expiry_date', 'expiry', 'nearest_expiry'])),
+      expired: !!(r.is_expired ?? r.expired),
     }
   })
   // pagination may be nested under `pagination` or live at the top level
@@ -755,12 +819,17 @@ export function normalizeItem(data: unknown): ItemDetail | null {
     custodian: str(d.custodian),
     lastMovement: str(d.last_movement),
     shelfId: str(pick(loc, ['shelf_id', 'shelfId'])),
+    portableUnit: str(pick(loc, ['portable_unit', 'reference', 'portable_reference'])),
     trackExpiry: !!d.track_expiry,
     stockByLocation: sblRaw.map((raw) => {
       const r = (raw || {}) as Record<string, unknown>
       return {
         shelfId: str(pick(r, ['shelf_id', 'shelfId'])),
         shelf: str(pick(r, ['shelf', 'location', 'name', 'display'])),
+        zone: str(pick(r, ['zone', 'zone_name'])),
+        site: str(pick(r, ['site', 'site_name'])),
+        city: str(pick(r, ['city', 'city_name'])),
+        full: str(pick(r, ['shelf_complete_name', 'complete_name', 'display'])),
         qty: Number(pick(r, ['quantity', 'qty', 'qty_on_hand']) ?? 0) || 0,
       }
     }),
@@ -798,6 +867,19 @@ export function roleFromPosition(position: unknown): RoleKey | null {
 }
 export function mapRole(data: VerifyData | undefined): RoleKey | null {
   return roleFromPosition(data?.position)
+}
+
+// Inverse of roleFromPosition: the exact backend `position` string to send when
+// creating / updating a user. The backend matches on these full labels, not the
+// short role keys (e.g. admin must be "Administrator Full", not "admin").
+const ROLE_POSITION: Record<RoleKey, string> = {
+  admin: 'Administrator',
+  supervisor: 'Supervisor',
+  officer: 'Officer',
+  viewer: 'Viewer',
+}
+export function positionFromRole(role: RoleKey): string {
+  return ROLE_POSITION[role]
 }
 
 // ---- users -----------------------------------------------------------------

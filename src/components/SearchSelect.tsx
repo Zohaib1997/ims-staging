@@ -22,6 +22,7 @@ export default function SearchSelect({
   ar = false,
   searchThreshold = 6,
   disabled = false,
+  overlay = false,
 }: {
   value: string
   onChange: (id: string) => void
@@ -30,6 +31,10 @@ export default function SearchSelect({
   ar?: boolean
   searchThreshold?: number
   disabled?: boolean
+  // overlay: float the panel above content (absolute) instead of expanding inline.
+  // Use on non-scrolling pages so a long list doesn't push the layout; keep the
+  // default (inline) inside scrollable modals where an overlay would clip.
+  overlay?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
@@ -75,7 +80,7 @@ export default function SearchSelect({
       </button>
 
       {open && (
-        <div style={{ marginTop: 6, border: '1px solid #E2E9EE', borderRadius: 10, background: '#fff', boxShadow: '0 12px 32px -12px rgba(11,42,59,0.28)', overflow: 'hidden' }}>
+        <div style={{ marginTop: 6, border: '1px solid #E2E9EE', borderRadius: 10, background: '#fff', boxShadow: '0 12px 32px -12px rgba(11,42,59,0.28)', overflow: 'hidden', ...(overlay ? { position: 'absolute', top: '100%', insetInlineStart: 0, insetInlineEnd: 0, zIndex: 40 } : {}) }}>
           {showSearch && (
             <div style={{ padding: 8, borderBottom: '1px solid #EEF2F5' }}>
               <input

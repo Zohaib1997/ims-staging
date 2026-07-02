@@ -3,14 +3,20 @@ import {
   createOutbound,
   getCatalog,
   getCatalogItem,
+  getLocations,
+  isExpired,
   normalizeCatalog,
   normalizeItem,
+  normalizeLocations,
   type CatalogItem,
   type ItemLot,
 } from '../portal/api'
 import { usePortal } from '../portal/usePortal'
 import SearchSelect from './SearchSelect'
 import Spinner from './Spinner'
+
+// one stock-by-location row of the selected item (drives the source cascade)
+type StockLoc = { shelfId: string; shelf: string; zone: string; site: string; city: string; qty: number }
 
 const inputBase: CSSProperties = {
   width: '100%', height: 44, border: '1px solid #E2E9EE', borderRadius: 10, padding: '0 13px',
@@ -31,31 +37,55 @@ export default function OutboundCreateForm() {
   const { ar, t, accent, accentDark } = p
   const token = p.state.session?.token as string
 
-  const [storageType, setStorageType] = useState<'all' | 'warehouse' | 'portable'>('all')
+  const [storageType, setStorageType] = useState<'warehouse' | 'portable'>('warehouse')
+  const isWarehouse = storageType === 'warehouse'
   const [items, setItems] = useState<CatalogItem[]>([])
   const [optsLoading, setOptsLoading] = useState(true)
   const [itemId, setItemId] = useState('')
   const [qty, setQty] = useState('1')
   const [lots, setLots] = useState<ItemLot[]>([])
   const [lotId, setLotId] = useState('')
-  const [locs, setLocs] = useState<{ id: string; label: string; qty: number }[]>([]) // where this item exists
-  const [locId, setLocId] = useState('')
+  // the selected item's stock per location — drives the source city/site/shelf cascade
+  const [stock, setStock] = useState<StockLoc[]>([])
+  const [outCity, setOutCity] = useState('')
+  const [outSite, setOutSite] = useState('')
+  const [shelfId, setShelfId] = useState('') // chosen source shelf (warehouse)
+  const [portCity, setPortCity] = useState('') // portable: the unit's city (display only)
+  const [portCityByRef, setPortCityByRef] = useState<Record<string, string>>({}) // unit reference → city
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [confirmExpiry, setConfirmExpiry] = useState(false) // expired-item check-out confirmation
 
-  // item list, scoped by the storage-type tab (warehouse / portable / all)
+  // portable units carry their city in the locations payload (the item detail doesn't),
+  // so map reference → city once to label the portable source.
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      const res = await getCatalog(token, { page: 1, page_size: 100, search: '', storage: storageType === 'all' ? undefined : storageType })
+      const res = await getLocations(token)
+      if (cancelled) return
+      const loc = res.ok ? normalizeLocations(res.data) : null
+      const map: Record<string, string> = {}
+      for (const u of loc?.portable ?? []) {
+        if (u.tag) map[u.tag] = u.city
+        if (u.name) map[u.name] = u.city
+      }
+      setPortCityByRef(map)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [token])
+
+  // item list, scoped by the storage-type tab (warehouse / portable)
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const res = await getCatalog(token, { page: 1, page_size: 100, search: '', storage: storageType })
       if (cancelled) return
       // only items with stock can be checked out — hide out-of-stock entirely
       const list = ((res.ok && normalizeCatalog(res.data)?.items) || []).filter((i) => i.qty > 0)
       setItems(list)
       setItemId(list[0]?.id ?? '')
-      // NOTE: don't clear lots/locs here — the detail effect below owns them.
-      // Clearing here would leave them empty whenever the first item's id is
-      // unchanged across tabs (the detail effect wouldn't re-run).
       setOptsLoading(false)
     })()
     return () => {
@@ -73,8 +103,11 @@ export default function OutboundCreateForm() {
       if (!itemId) {
         setLots([])
         setLotId('')
-        setLocs([])
-        setLocId('')
+        setStock([])
+        setShelfId('')
+        setOutCity('')
+        setOutSite('')
+        setPortCity('')
         return
       }
       const res = await getCatalogItem(token, itemId)
@@ -83,39 +116,72 @@ export default function OutboundCreateForm() {
       const ls = (detail?.lots || []).filter((l) => l.qty > 0)
       setLots(ls)
       setLotId(ls[0]?.id ?? '')
-      const lo = (detail?.stockByLocation || [])
+      const st: StockLoc[] = (detail?.stockByLocation || [])
         .filter((l) => l.qty > 0)
-        .map((l) => ({ id: l.shelfId || 'unassigned', label: `${l.shelf || (ar ? 'غير محدد' : 'Unassigned')} · ${l.qty} ${t.onHand}`, qty: l.qty }))
-      setLocs(lo)
-      setLocId(lo[0]?.id ?? '')
+        .map((l) => ({ shelfId: l.shelfId, shelf: l.shelf, zone: l.zone, site: l.site, city: l.city, qty: l.qty }))
+      setStock(st)
+      // default the warehouse cascade to the first shelved location
+      const firstWh = st.find((s) => s.shelfId)
+      setOutCity(firstWh?.city ?? '')
+      setOutSite(firstWh?.site ?? '')
+      setShelfId(firstWh?.shelfId ?? '')
+      // portable city comes from the unit's reference (item detail leaves it blank)
+      const ref = detail?.portableUnit || ''
+      setPortCity(portCityByRef[ref] || detail?.city || st.find((s) => !s.shelfId)?.city || '')
     })()
     return () => {
       cancelled = true
     }
-  }, [itemId, token, ar, t.onHand])
+  }, [itemId, token, portCityByRef])
+
+  // ---- warehouse source cascade: city → site → zone · shelf (from the item's stock) ----
+  const whStock = stock.filter((s) => s.shelfId)
+  const outCities = [...new Set(whStock.map((s) => s.city).filter(Boolean))]
+  const outSites = [...new Set(whStock.filter((s) => s.city === outCity).map((s) => s.site).filter(Boolean))]
+  const shelfOptions = whStock
+    .filter((s) => s.city === outCity && s.site === outSite)
+    .map((s) => ({ id: s.shelfId, label: `${s.zone} · ${s.shelf}`, qty: s.qty }))
+  const selectedShelf = shelfOptions.find((s) => s.id === shelfId)
+  const pickOutCity = (city: string) => {
+    const f = whStock.find((s) => s.city === city)
+    setOutCity(city)
+    setOutSite(f?.site ?? '')
+    setShelfId(f?.shelfId ?? '')
+  }
+  const pickOutSite = (site: string) => {
+    const f = whStock.find((s) => s.city === outCity && s.site === site)
+    setOutSite(site)
+    setShelfId(f?.shelfId ?? '')
+  }
 
   const num = (v: string) => Math.max(0, parseInt(v, 10) || 0)
   const qtyN = num(qty)
   const selectedLot = lots.find((l) => l.id === lotId)
-  const selectedLoc = locs.find((l) => l.id === locId)
-  const showLocation = locs.length > 0
-  // cap by the chosen location's stock and (for tracked items) the lot — whichever is smaller
-  const locCap = selectedLoc ? selectedLoc.qty : selected?.qty
+  // cap by the chosen shelf's stock (warehouse) or the item's on-hand (portable), and the lot
+  const locCap = isWarehouse ? selectedShelf?.qty ?? selected?.qty : selected?.qty
   const lotCap = trackExpiry ? selectedLot?.qty : undefined
   const caps = [locCap, lotCap].filter((n): n is number => typeof n === 'number')
   const maxQty = caps.length ? Math.min(...caps) : 0
   const over = !!selected && qtyN > maxQty
-  const invalid = !itemId || qtyN < 1 || over || (trackExpiry && !lotId) || (showLocation && !locId)
+  const invalid = !itemId || qtyN < 1 || over || (trackExpiry && !lotId) || (isWarehouse && whStock.length > 0 && !shelfId)
 
-  const submit = async () => {
+  // check-out of an expired item is allowed, but needs confirmation. For tracked
+  // items the chosen lot's expiry drives it; otherwise the item's nearest expiry.
+  const today = new Date().toLocaleDateString('en-CA')
+  const expired = trackExpiry
+    ? !!selectedLot?.expiry && selectedLot.expiry < today
+    : !!selected && isExpired(selected, today)
+
+  const doSubmit = async () => {
     if (invalid || busy) return
+    setConfirmExpiry(false)
     setBusy(true)
     setError('')
     const body = {
       item_id: Number(itemId),
       quantity: num(qty),
-      // send the source shelf (like inbound) + the lot for expiry-tracked items
-      ...(locId && locId !== 'unassigned' ? { shelf_id: Number(locId) } : {}),
+      // warehouse pulls from the chosen shelf; portable is inferred from the item's unit
+      ...(isWarehouse && shelfId ? { shelf_id: Number(shelfId) } : {}),
       ...(trackExpiry ? { lot_id: Number(lotId) } : {}),
     }
     const res = await createOutbound(token, body)
@@ -128,6 +194,15 @@ export default function OutboundCreateForm() {
     } else {
       setError(res.error || (ar ? 'تعذّر الحفظ' : 'Could not save'))
     }
+  }
+  // gate submission on an expiry confirmation when the item/lot is expired
+  const submit = () => {
+    if (invalid || busy) return
+    if (expired) {
+      setConfirmExpiry(true)
+      return
+    }
+    doSubmit()
   }
 
   const fmt = (iso: string) => {
@@ -156,7 +231,7 @@ export default function OutboundCreateForm() {
             <div>
               <Label>{t.storageType}</Label>
               <div style={{ display: 'flex', gap: 8 }}>
-                {(['all', 'warehouse', 'portable'] as const).map((s) => {
+                {(['warehouse', 'portable'] as const).map((s) => {
                   const active = storageType === s
                   return (
                     <button
@@ -164,7 +239,7 @@ export default function OutboundCreateForm() {
                       onClick={() => setStorageType(s)}
                       style={{ flex: 1, border: active ? `1px solid ${accent}` : '1px solid #E2E9EE', background: active ? 'rgba(0,174,239,0.10)' : '#fff', color: active ? accentDark : '#5b7280', fontWeight: 600, fontSize: 13, padding: 10, borderRadius: 9, cursor: 'pointer' }}
                     >
-                      {s === 'all' ? t.stAll : s === 'warehouse' ? t.stWarehouse : t.stPortable}
+                      {s === 'warehouse' ? t.stWarehouse : t.stPortable}
                     </button>
                   )
                 })}
@@ -176,14 +251,32 @@ export default function OutboundCreateForm() {
                 ar={ar}
                 value={itemId}
                 onChange={setItemId}
+                placeholder={items.length === 0 ? t.noItemsHere : '—'}
                 options={items.map((i) => ({ id: i.id, label: `${i.code ? `${i.code} · ` : ''}${i.name} · ${i.qty} ${t.onHand}` }))}
               />
             </div>
 
-            {showLocation && (
+            {isWarehouse ? (
+              whStock.length > 0 && (
+                <>
+                  <div>
+                    <Label hint={ar ? 'من أين يُسحب' : 'pull from'}>{t.city}</Label>
+                    <SearchSelect ar={ar} value={outCity} onChange={pickOutCity} options={outCities.map((c) => ({ id: c, label: c }))} />
+                  </div>
+                  <div>
+                    <Label>{t.site}</Label>
+                    <SearchSelect ar={ar} value={outSite} onChange={pickOutSite} options={outSites.map((s) => ({ id: s, label: s }))} />
+                  </div>
+                  <div>
+                    <Label>{`${t.zone} · ${t.shelf}`}</Label>
+                    <SearchSelect ar={ar} value={shelfId} onChange={setShelfId} options={shelfOptions.map((s) => ({ id: s.id, label: `${s.label} · ${s.qty} ${t.onHand}` }))} />
+                  </div>
+                </>
+              )
+            ) : (
               <div>
-                <Label hint={ar ? 'من أين يُسحب' : 'pull from'}>{t.location}</Label>
-                <SearchSelect ar={ar} value={locId} onChange={setLocId} options={locs} />
+                <Label hint={ar ? 'من أين يُسحب' : 'pull from'}>{t.city}</Label>
+                <input value={portCity || '—'} readOnly tabIndex={-1} className="rp-input" style={{ ...inputBase, background: '#F1F5F7', color: '#5b7280', cursor: 'default' }} />
               </div>
             )}
 
@@ -215,6 +308,26 @@ export default function OutboundCreateForm() {
           </div>
         )}
       </div>
+
+      {confirmExpiry && (
+        <div onClick={(e) => { e.stopPropagation(); setConfirmExpiry(false) }} style={{ position: 'fixed', inset: 0, background: 'rgba(11,42,59,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 120 }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ background: '#fff', borderRadius: 16, width: 380, maxWidth: '90vw', padding: 24, animation: 'rpFadeUp .18s ease' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+              <span style={{ width: 40, height: 40, borderRadius: 10, background: '#FBEDED', color: '#C23B3B', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontSize: 20, fontWeight: 800 }}>!</span>
+              <h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>{ar ? 'صنف منتهي الصلاحية' : 'Expired item'}</h3>
+            </div>
+            <p style={{ fontSize: 13.5, color: '#5b7280', lineHeight: 1.55, margin: '0 0 20px' }}>
+              {ar
+                ? 'هذا الصنف منتهي الصلاحية. هل تريد المتابعة بإخراجه؟'
+                : 'This item is expired. Do you still want to check it out?'}
+            </p>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+              <button onClick={() => setConfirmExpiry(false)} style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#1c3a4a', fontWeight: 600, fontSize: 13.5, padding: '10px 18px', borderRadius: 10, cursor: 'pointer' }}>{t.cancel}</button>
+              <button onClick={doSubmit} disabled={busy} style={{ border: 'none', background: '#C23B3B', color: '#fff', fontWeight: 700, fontSize: 13.5, padding: '10px 18px', borderRadius: 10, cursor: busy ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8 }}>{busy && <Spinner />}{ar ? 'إخراج على أي حال' : 'Check out anyway'}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

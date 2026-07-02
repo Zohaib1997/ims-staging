@@ -25,6 +25,13 @@ const ACT_DOT: Record<string, [string, string]> = {
   writeoff: ['#C23B3B', '#F8E5E5'],
 }
 
+// Full "City · Site · Zone · Shelf" path for a stock-by-location entry.
+function locPath(l: { full: string; city: string; site: string; zone: string; shelf: string }): string {
+  const full = (l.full || '').trim()
+  if (full) return full.replace(/\s*\/\s*/g, ' · ')
+  return [l.city, l.site, l.zone, l.shelf].filter(Boolean).join(' · ') || l.shelf || '—'
+}
+
 // Map a backend activity status (e.g. "inbound_requested", "outbound_completed")
 // onto our request-status palette so requested / approved / completed / rejected
 // each get a distinct colour + label.
@@ -99,7 +106,7 @@ interface View {
   portable: boolean
   photos: string[]
   expiry?: string
-  stockByLocation: { shelf: string; qty: number }[]
+  stockByLocation: { place: string; qty: number }[]
   lots: { code: string; qty: string; received: string; expiry: string; badge: { label: string; color: string; bg: string } }[]
   activity: { text: string; by: string; time: string; dot: string; ring: string; badge: { label: string; color: string; bg: string } | null }[]
 }
@@ -165,7 +172,9 @@ export default function ItemDetail() {
       last: fmtDate(remote.lastMovement),
       portable: /portab|محمول/i.test(remote.storage),
       photos: remote.photos,
-      stockByLocation: remote.stockByLocation.filter((l) => l.qty > 0).map((l) => ({ shelf: l.shelf || '—', qty: l.qty })),
+      stockByLocation: remote.stockByLocation
+        .filter((l) => l.qty > 0)
+        .map((l) => ({ place: locPath(l), qty: l.qty })),
       lots: remote.lots.map((b) => {
         const es = expiryState(b.expiry || null)
         return { code: b.code || '—', qty: String(b.qty), received: fmtDate(b.received), expiry: fmtDate(b.expiry), badge: es }
@@ -341,9 +350,9 @@ export default function ItemDetail() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {view.stockByLocation.map((l, i) => (
               <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '11px 14px', background: '#F8FAFB', border: '1px solid #EDF1F4', borderRadius: 9 }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
                   <IconPinSmall style={{ flexShrink: 0 }} />
-                  <span style={{ fontSize: 13.5, color: '#1c3a4a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{l.shelf}</span>
+                  <span style={{ fontSize: 13.5, fontWeight: 600, color: '#1c3a4a', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{l.place}</span>
                 </span>
                 <span style={{ flexShrink: 0 }}>
                   <span style={{ fontSize: 16, fontWeight: 700, color: '#1c3a4a', fontVariantNumeric: 'tabular-nums' }}>{l.qty}</span>

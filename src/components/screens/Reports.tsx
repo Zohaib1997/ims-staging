@@ -41,7 +41,8 @@ export default function Reports() {
   const token = state.session?.token
   const live = apiAuth && !!token
 
-  const [dataset, setDataset] = useState<DatasetKey>('inventory')
+  // reports are always the inventory dataset (the dataset picker was removed)
+  const [dataset] = useState<DatasetKey>('inventory')
   const [city, setCity] = useState('all')
   const [storage, setStorage] = useState('all')
   const [cat, setCat] = useState('all')
@@ -55,6 +56,7 @@ export default function Reports() {
   const [filters, setFilters] = useState<CatalogFilters | null>(null)
   const [remote, setRemote] = useState<ReportData | null>(null)
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>(() => (live ? 'loading' : 'ready'))
+  const [fetching, setFetching] = useState(false) // refetches (e.g. date filter) keep data visible + show a spinner
 
   useEffect(() => {
     if (!live || !token) return
@@ -74,6 +76,7 @@ export default function Reports() {
   useEffect(() => {
     if (!live || !token) return
     let cancelled = false
+    setFetching(true)
     ;(async () => {
       const res = await getReport(token, {
         dataset,
@@ -81,20 +84,23 @@ export default function Reports() {
         storage: inv && storage !== 'all' ? storage : undefined,
         category_id: inv && cat !== 'all' ? Number(cat) : undefined,
         status: status !== 'all' ? status : undefined,
+        date_from: dateFrom || undefined,
+        date_to: dateTo || undefined,
       })
       if (cancelled) return
-      const norm = res.ok ? normalizeReport(res.data) : null
+      const norm = res.ok ? normalizeReport(res.data, t.colDate) : null
       if (norm) {
         setRemote(norm)
         setPhase('ready')
       } else {
         setPhase((pr) => (pr === 'loading' ? 'error' : pr))
       }
+      setFetching(false)
     })()
     return () => {
       cancelled = true
     }
-  }, [live, token, dataset, city, storage, cat, status, inv, state.dataNonce])
+  }, [live, token, dataset, city, storage, cat, status, inv, dateFrom, dateTo, t.colDate, state.dataNonce])
 
   const usingRemote = live && remote !== null
   const loading = live && phase === 'loading'
@@ -185,6 +191,8 @@ export default function Reports() {
         storage: inv && storage !== 'all' ? storage : undefined,
         category_id: inv && cat !== 'all' ? Number(cat) : undefined,
         status: status !== 'all' ? status : undefined,
+        date_from: dateFrom || undefined,
+        date_to: dateTo || undefined,
       })
       setExporting(false)
       if (res.ok && res.blob) {
@@ -203,12 +211,6 @@ export default function Reports() {
     p.toast(ar ? 'تم تصدير الملف' : 'CSV exported')
   }
 
-  const datasets: { id: DatasetKey; label: string }[] = [
-    { id: 'inventory', label: t.dsInventory },
-    { id: 'requests', label: t.dsRequests },
-    { id: 'audit', label: t.dsAudit },
-    { id: 'writeoffs', label: t.dsWriteoffs },
-  ]
   const gridCols = `repeat(${Math.max(1, headers.length)}, minmax(110px, 1fr))`
   const previewRows = rows.slice(0, 25)
 
@@ -216,7 +218,7 @@ export default function Reports() {
   const liveCityOpts = [{ id: 'all', label: t.allCities }, ...(filters?.cities ?? [])]
   const liveStorageOpts = [{ id: 'all', label: t.stAll }, ...(filters?.storage ?? [])]
   const liveCatOpts = [{ id: 'all', label: t.allCategories }, ...(filters?.categories ?? [])]
-  const liveInvStatusOpts = [{ id: 'all', label: t.allStatuses }, ...(Object.keys(STATUS) as (keyof typeof STATUS)[]).map((s) => ({ id: s, label: STATUS[s][ar ? 'ar' : 'en'] }))]
+  const liveInvStatusOpts = [{ id: 'all', label: t.allStatuses }, ...(Object.keys(STATUS) as (keyof typeof STATUS)[]).filter((s) => s !== 'in_transit' && s !== 'maintenance').map((s) => ({ id: s, label: STATUS[s][ar ? 'ar' : 'en'] }))]
   const liveReqStatusOpts = [{ id: 'all', label: t.allStatuses }, ...(Object.keys(REQSTATUS) as RequestStatus[]).map((s) => ({ id: s, label: REQSTATUS[s][ar ? 'ar' : 'en'] }))]
   const recordCount = usingRemote ? remote!.count : rows.length
 
@@ -245,7 +247,6 @@ export default function Reports() {
 
       <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: '18px 20px', marginBottom: 18 }}>
         <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-          <Filter label={t.dataset} value={dataset} onChange={(v) => setDataset(v as DatasetKey)} opts={datasets} />
           {live ? (
             <>
               <Filter label={t.city} value={city} onChange={setCity} opts={liveCityOpts} />
@@ -264,7 +265,7 @@ export default function Reports() {
                   <Filter label={t.city} value={city} onChange={setCity} opts={[{ id: 'all', label: t.allCities }, ...cities.map((c) => ({ id: c.key, label: c.label }))]} />
                   <Filter label={t.colStorage} value={storage} onChange={setStorage} opts={[{ id: 'all', label: t.stAll }, { id: 'warehouse', label: t.stWarehouse }, { id: 'portable', label: t.stPortable }]} />
                   <Filter label={t.category} value={cat} onChange={setCat} opts={[{ id: 'all', label: t.allCategories }, ...Object.keys(CATCOLOR).map((c) => ({ id: c, label: catLabel(c) }))]} />
-                  <Filter label={t.colStatus} value={status} onChange={setStatus} opts={[{ id: 'all', label: t.allStatuses }, ...(Object.keys(STATUS) as (keyof typeof STATUS)[]).map((s) => ({ id: s, label: STATUS[s][ar ? 'ar' : 'en'] }))]} />
+                  <Filter label={t.colStatus} value={status} onChange={setStatus} opts={[{ id: 'all', label: t.allStatuses }, ...(Object.keys(STATUS) as (keyof typeof STATUS)[]).filter((s) => s !== 'in_transit' && s !== 'maintenance').map((s) => ({ id: s, label: STATUS[s][ar ? 'ar' : 'en'] }))]} />
                 </>
               )}
               {dataset === 'requests' && (
@@ -281,23 +282,25 @@ export default function Reports() {
                   opts={[{ id: 'all', label: t.allKinds }, { id: 'request', label: t.kRequest }, { id: 'approval', label: t.kApproval }, { id: 'movement', label: t.kMovement }, { id: 'rejection', label: t.kRejection }, { id: 'writeoff', label: t.kWriteoff }]}
                 />
               )}
-              <div>
-                <label style={labelStyle}>{t.fromDate}</label>
-                <input type="date" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} style={dateStyle} />
-              </div>
-              <div>
-                <label style={labelStyle}>{t.toDate}</label>
-                <input type="date" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} style={dateStyle} />
-              </div>
-              {(dateFrom || dateTo) && (
-                <button
-                  onClick={() => { setDateFrom(''); setDateTo('') }}
-                  style={{ height: 42, border: '1px solid #E2E9EE', background: '#fff', color: '#5b7280', fontSize: 13, fontWeight: 600, padding: '0 14px', borderRadius: 10, cursor: 'pointer' }}
-                >
-                  {t.cancel}
-                </button>
-              )}
             </>
+          )}
+
+          {/* date range — server-side in live mode, client-side in demo */}
+          <div>
+            <label style={labelStyle}>{t.fromDate}</label>
+            <input type="date" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} style={dateStyle} />
+          </div>
+          <div>
+            <label style={labelStyle}>{t.toDate}</label>
+            <input type="date" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} style={dateStyle} />
+          </div>
+          {(dateFrom || dateTo) && (
+            <button
+              onClick={() => { setDateFrom(''); setDateTo('') }}
+              style={{ height: 42, border: '1px solid #E2E9EE', background: '#fff', color: '#5b7280', fontSize: 13, fontWeight: 600, padding: '0 14px', borderRadius: 10, cursor: 'pointer' }}
+            >
+              {t.cancel}
+            </button>
           )}
         </div>
       </div>
@@ -305,7 +308,10 @@ export default function Reports() {
       <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, overflow: 'hidden' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '13px 20px', borderBottom: '1px solid #EEF2F5' }}>
           <span style={{ fontWeight: 700, fontSize: 14 }}>{t.reportPreview}</span>
-          <span style={{ fontSize: 12.5, color: '#7e93a0' }}>{loading ? '…' : `${recordCount} ${t.records}`}</span>
+          <span style={{ fontSize: 12.5, color: '#7e93a0', display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            {fetching && !loading && <Spinner size={13} />}
+            {loading ? '…' : `${recordCount} ${t.records}`}
+          </span>
         </div>
         {loading ? (
           <div style={{ padding: '8px 0' }}>
@@ -318,7 +324,7 @@ export default function Reports() {
         ) : rows.length === 0 ? (
           <div style={{ padding: 56, textAlign: 'center', color: '#9aabb6' }}>{t.noData}</div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <div style={{ overflowX: 'auto', opacity: fetching ? 0.5 : 1, transition: 'opacity .15s' }}>
             <div style={{ minWidth: headers.length * 130 }}>
               <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: 12, padding: '11px 20px', background: '#F6F9FB', borderBottom: '1px solid #E8EEF2', fontSize: 11, fontWeight: 700, letterSpacing: '.4px', textTransform: 'uppercase', color: '#8195a1' }}>
                 {headers.map((h, i) => (

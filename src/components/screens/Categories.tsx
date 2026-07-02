@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { CATAR, CATCOLOR } from '../../portal/data'
-import { createCategory, getCategories, normalizeCategories, type Category } from '../../portal/api'
+import { createCategory, deleteCategory, getCategories, normalizeCategories, updateCategory, type Category } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
-import { IconPlus, IconTag } from '../../portal/icons'
+import { IconPencil, IconPlus, IconTag, IconTrash } from '../../portal/icons'
 import Spinner from '../Spinner'
 
 export default function Categories() {
@@ -18,6 +18,11 @@ export default function Categories() {
   const [name, setName] = useState('')
   const [track, setTrack] = useState(false)
   const [busy, setBusy] = useState(false)
+  // inline rename + delete-confirm, keyed by category id (live + manage only)
+  const [editId, setEditId] = useState('')
+  const [editName, setEditName] = useState('')
+  const [confirmDel, setConfirmDel] = useState('')
+  const [actBusy, setActBusy] = useState(false)
 
   const refetch = async () => {
     if (!token) return
@@ -79,7 +84,39 @@ export default function Categories() {
     }
   }
 
+  const startEdit = (c: Category) => { setConfirmDel(''); setEditId(c.id); setEditName(c.name) }
+  const saveEdit = async () => {
+    const n = editName.trim()
+    if (!n || actBusy || !token) return
+    setActBusy(true)
+    const res = await updateCategory(token, { category_id: Number(editId), name: n })
+    setActBusy(false)
+    if (res.ok) {
+      setEditId('')
+      await refetch()
+      p.toast(t.updated)
+    } else {
+      p.toast(res.error || (ar ? 'تعذّر الحفظ' : 'Could not save'))
+    }
+  }
+  const doDelete = async (id: string) => {
+    if (!token || actBusy) return
+    setActBusy(true)
+    const res = await deleteCategory(token, Number(id))
+    setActBusy(false)
+    setConfirmDel('')
+    if (res.ok) {
+      await refetch()
+      p.toast(t.deleted)
+    } else {
+      // 409 (category in use by items) surfaces its message here
+      p.toast(res.error || (ar ? 'تعذّر الحذف' : 'Could not delete'))
+    }
+  }
+
   const inputStyle = { width: '100%', height: 42, border: '1px solid #E2E9EE', borderRadius: 9, padding: '0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', outline: 'none' } as const
+  const ghostBtn = { border: '1px solid #E2E9EE', background: '#fff', fontSize: 11.5, fontWeight: 600, padding: '5px 10px', borderRadius: 7, cursor: 'pointer', whiteSpace: 'nowrap' } as const
+  const iconBtn = { width: 30, height: 30, borderRadius: 7, border: '1px solid #E2E9EE', background: '#fff', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, padding: 0 } as const
 
   return (
     <div style={{ maxWidth: 880, margin: '0 auto', animation: 'rpFadeUp .25s ease' }}>
@@ -140,13 +177,25 @@ export default function Categories() {
             ))
           : list.map((c) => {
               const col = colorOf(c.name)
+              const editing = editId === c.id
+              const manage = using && canManage
               return (
                 <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '14px 22px', borderBottom: '1px solid #F2F5F7' }}>
                   <span style={{ width: 38, height: 38, borderRadius: 10, background: tint(col), color: col, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                     <IconTag size={18} />
                   </span>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 14, fontWeight: 600, color: '#1c3a4a' }}>{c.name}</div>
+                    {editing ? (
+                      <input
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') saveEdit(); if (e.key === 'Escape') setEditId('') }}
+                        autoFocus
+                        style={{ ...inputStyle, height: 36, maxWidth: 320 }}
+                      />
+                    ) : (
+                      <div style={{ fontSize: 14, fontWeight: 600, color: '#1c3a4a' }}>{c.name}</div>
+                    )}
                   </div>
                   <span
                     style={{
@@ -157,6 +206,32 @@ export default function Categories() {
                   >
                     {c.trackExpiry ? t.tracksExpiry : t.noExpiry}
                   </span>
+                  {manage && editing ? (
+                    <span style={{ display: 'inline-flex', gap: 6, flexShrink: 0 }}>
+                      <button onClick={saveEdit} disabled={actBusy || !editName.trim()} style={{ ...ghostBtn, border: 'none', background: accent, color: '#042331', opacity: actBusy || !editName.trim() ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        {actBusy && <Spinner size={11} />}
+                        {t.save}
+                      </button>
+                      <button onClick={() => setEditId('')} style={ghostBtn}>{t.cancel}</button>
+                    </span>
+                  ) : manage && confirmDel === c.id ? (
+                    <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexShrink: 0 }}>
+                      <button onClick={() => doDelete(c.id)} disabled={actBusy} style={{ ...ghostBtn, border: 'none', background: '#C23B3B', color: '#fff', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        {actBusy && <Spinner size={11} />}
+                        {t.delete}
+                      </button>
+                      <button onClick={() => setConfirmDel('')} style={ghostBtn}>{t.cancel}</button>
+                    </span>
+                  ) : manage ? (
+                    <span style={{ display: 'inline-flex', gap: 6, flexShrink: 0 }}>
+                      <button onClick={() => startEdit(c)} title={t.edit} aria-label={t.edit} className="rp-icon-btn" style={iconBtn}>
+                        <IconPencil size={14} stroke="#5b7280" />
+                      </button>
+                      <button onClick={() => { setEditId(''); setConfirmDel(c.id) }} title={t.delete} aria-label={t.delete} className="rp-icon-btn" style={iconBtn}>
+                        <IconTrash size={14} stroke="#C23B3B" />
+                      </button>
+                    </span>
+                  ) : null}
                 </div>
               )
             })}
