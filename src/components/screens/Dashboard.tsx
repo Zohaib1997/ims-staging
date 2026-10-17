@@ -336,12 +336,12 @@ export default function Dashboard() {
 }
 
 function Donut({ segments }: { segments: { label: string; value: number; color: string }[] }) {
-  const total = segments.reduce((a, s) => a + s.value, 0) || 1
+  const total = segments.reduce((a, s) => a + s.value, 0)
   const r = 42
   const c = 2 * Math.PI * r
   const arcs: { label: string; color: string; len: number; offset: number }[] = []
   segments.reduce((acc, s) => {
-    const len = (s.value / total) * c
+    const len = (s.value / (total || 1)) * c
     arcs.push({ label: s.label, color: s.color, len, offset: acc })
     return acc + len
   }, 0)
