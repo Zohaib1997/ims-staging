@@ -154,9 +154,15 @@ export default function OutboundCreateForm() {
     setShelfId(f?.shelfId ?? '')
   }
 
+  // warehouse pulls only offer lots on the chosen shelf (when the backend reports lot shelves)
+  const shelfLots = isWarehouse && lots.some((l) => l.shelfId) ? lots.filter((l) => l.shelfId === shelfId) : lots
+  useEffect(() => {
+    if (!shelfLots.some((l) => l.id === lotId)) setLotId(shelfLots[0]?.id ?? '')
+  }, [shelfLots, lotId])
+
   const num = (v: string) => Math.max(0, parseInt(v, 10) || 0)
   const qtyN = num(qty)
-  const selectedLot = lots.find((l) => l.id === lotId)
+  const selectedLot = shelfLots.find((l) => l.id === lotId)
   // cap by the chosen shelf's stock (warehouse) or the item's on-hand (portable), and the lot
   const locCap = isWarehouse ? selectedShelf?.qty ?? selected?.qty : selected?.qty
   const lotCap = trackExpiry ? selectedLot?.qty : undefined
@@ -294,7 +300,7 @@ export default function OutboundCreateForm() {
                   value={lotId}
                   onChange={setLotId}
                   placeholder="…"
-                  options={lots.map((l) => ({ id: l.id, label: `${l.code || l.id} · ${l.qty} · ${fmt(l.expiry)}` }))}
+                  options={shelfLots.map((l) => ({ id: l.id, label: `${l.code || l.id} · ${l.qty} · ${fmt(l.expiry)}` }))}
                 />
               </div>
             )}

@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(curl -sS -m 20 -w \"\\\\n%{http_code}\\\\n\" -X POST https://wheekeep.odoo.com/inventory/request-login-otp -H 'Content-Type: application/json' -d '{\"email\":\"x@y.com\"}')",
+      "Bash(curl -sS -m 20 -o /dev/null -w \"staging %{http_code}\\\\n\" https://wheekeep-staging-39826357.dev.odoo.com/web/login)"
+    ]
+  }
+}

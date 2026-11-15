@@ -719,6 +719,7 @@ export interface ItemLot {
   qty: number
   expiry: string
   received: string
+  shelfId: string // shelf the lot sits on, when the backend reports it
 }
 export interface ItemActivity {
   type: string
@@ -897,6 +898,7 @@ export function normalizeItem(data: unknown): ItemDetail | null {
         qty: Number(pick(r, ['qty', 'quantity', 'qty_on_hand']) ?? 0) || 0,
         expiry: str(pick(r, ['expiry', 'expiry_date', 'expiration', 'nearest_expiry_date'])),
         received: str(pick(r, ['received', 'received_date', 'date', 'created'])),
+        shelfId: str(pick(r, ['shelf_id', 'shelfId'])),
       }
     }),
     activity: actRaw.map((raw) => {

@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/inventory/:path*",
-      "destination": "https://wheekeep-staging-39826357.dev.odoo.com/inventory/:path*"
+      "destination": "https://wheekeep.odoo.com/inventory/:path*"
     }
   ]
 }
