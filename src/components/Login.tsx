@@ -1,7 +1,11 @@
 import { ROLES, type RoleKey } from '../portal/data'
 import { API_ENABLED } from '../portal/api'
 import { usePortal } from '../portal/usePortal'
-import { IconLock, IconMail } from '../portal/icons'
+import { IconBuilding, IconLock, IconMail } from '../portal/icons'
+
+// "Test IMS company" → "TI"
+const initials = (name: string) =>
+  name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '—'
 
 export default function Login() {
   const p = usePortal()
@@ -86,6 +90,58 @@ export default function Login() {
         )}
 
         {state.loginStep === 'email' && <EmailStep />}
+
+        {state.loginStep === 'company' && state.pendingLogin && (
+          <div style={{ maxWidth: 380, margin: '0 auto', width: '100%' }}>
+            <button
+              onClick={p.backToEmail}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 7, border: 'none', background: 'none',
+                color: '#5E7686', fontSize: 13, fontWeight: 600, cursor: 'pointer', marginBottom: 22, padding: 0,
+              }}
+            >
+              <span style={{ fontSize: 16 }}>{backChevron}</span>
+              {t.back}
+            </button>
+            <div
+              style={{
+                width: 52, height: 52, borderRadius: 13, background: '#E9F6FC', color: accentDark,
+                display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 20,
+              }}
+            >
+              <IconBuilding size={24} />
+            </div>
+            <h2 style={{ fontSize: 23, fontWeight: 700, margin: '0 0 8px' }}>{t.companyTitle}</h2>
+            <p style={{ color: '#5E7686', fontSize: 14, lineHeight: 1.55, margin: '0 0 24px' }}>{t.companySub}</p>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+              {state.pendingLogin.companies.map((c) => (
+                <button
+                  key={c.id}
+                  className="rp-role-option"
+                  onClick={() => p.selectCompany(c.id)}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 15, padding: '15px 17px',
+                    border: '1.5px solid #E2E9EE', borderRadius: 13, background: '#fff',
+                    cursor: 'pointer', textAlign: 'start',
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 44, height: 44, borderRadius: 11, background: '#E9F6FC', color: accentDark,
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      fontWeight: 700, fontSize: 15, flexShrink: 0,
+                    }}
+                  >
+                    {initials(c.name)}
+                  </span>
+                  <span style={{ flex: 1, minWidth: 0, fontWeight: 600, fontSize: 14.5, color: '#112A38' }}>{c.name}</span>
+                  <span style={{ color: '#c2d0da', fontSize: 18 }}>{chevron}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {state.loginStep === 'otp' && (
           <div style={{ maxWidth: 380, margin: '0 auto', width: '100%' }}>

@@ -32,19 +32,29 @@ import {
   type Site,
 } from './data'
 import { useViewport } from './useViewport'
-import { API_ENABLED, createUser, mapRole, positionFromRole, requestLoginOtp, setUserActive, updateUser, verifyLoginOtp } from './api'
+import { API_ENABLED, createUser, mapRole, positionFromRole, requestLoginOtp, setActiveCompany, setUserActive, updateUser, verifyLoginOtp } from './api'
 
 type AddLevel = 'site' | 'zone' | 'shelf' | null
 
 export interface PortalState {
   screen: Screen
-  loginStep: 'role' | 'email' | 'otp'
+  loginStep: 'role' | 'email' | 'otp' | 'company'
+  // verified login waiting on a company choice (user belongs to more than one)
+  pendingLogin: { role: RoleKey; session: NonNullable<PortalState['session']>; companies: { id: number; name: string }[] } | null
   pendingRole: RoleKey | null
   loginEmail: string
   emailError: boolean
   authLoading: boolean
   loginError: string
-  session: { token: string; name: string; email: string; position: string; company?: string } | null
+  session: {
+    token: string
+    name: string
+    email: string
+    position: string
+    company?: string
+    companyId?: number
+    companies?: { id: number; name: string }[] // all companies the user can switch between
+  } | null
   otpDigits: string[]
   otpCode: string
   otpError: boolean
@@ -132,6 +142,7 @@ function initialState(defaultLang: Lang): PortalState {
     // with a real backend the role is derived from the user's account at verify time,
     // so we skip role selection and go straight to email; demo keeps the role picker.
     loginStep: API_ENABLED ? 'email' : 'role',
+    pendingLogin: null,
     pendingRole: null,
     loginEmail: '',
     emailError: false,
@@ -389,8 +400,19 @@ export function usePortalState(defaultLang: Lang = 'en') {
       if (otpTimer.current) clearInterval(otpTimer.current)
       const role = mapRole(res.data) || fallbackRole
       const d = res.data
+      const companies = d?.companies ?? []
+      // more than one company → let the user pick before entering the app
+      if (d && companies.length > 1) {
+        const session = { token: d.session_token, name: d.name, email: d.email, position: d.position_label || d.position, companies }
+        patch({ pendingLogin: { role, session, companies }, loginStep: 'company', authLoading: false, loginError: '' })
+        return
+      }
+      // one (or no listed) company → use it straight away
+      const only = companies[0]
+      const companyId = only?.id ?? d?.company_id
+      setActiveCompany(companyId ?? null)
       const session = d
-        ? { token: d.session_token, name: d.name, email: d.email, position: d.position_label || d.position, company: d.company_name }
+        ? { token: d.session_token, name: d.name, email: d.email, position: d.position_label || d.position, company: only?.name ?? d.company_name, companyId, companies }
         : null
       patch({ role, session, screen: 'dashboard', loginStep: 'email', pendingRole: null, authLoading: false, loginError: '' })
       return
@@ -403,6 +425,48 @@ export function usePortalState(defaultLang: Lang = 'en') {
     patch({ role: fallbackRole, screen: 'dashboard', loginStep: 'role', pendingRole: null })
   }, [ar, patch, state.loginEmail, state.otpCode, state.otpDigits, state.pendingRole, state.role])
 
+  const selectCompany = useCallback(
+    (id: number) => {
+      const pl = state.pendingLogin
+      const company = pl?.companies.find((c) => c.id === id)
+      if (!pl || !company) return
+      setActiveCompany(company.id)
+      patch({
+        role: pl.role,
+        session: { ...pl.session, company: company.name, companyId: company.id },
+        pendingLogin: null,
+        screen: 'dashboard',
+        loginStep: 'email',
+        pendingRole: null,
+      })
+    },
+    [patch, state.pendingLogin],
+  )
+
+  // switch company while signed in — back to the dashboard with filters cleared;
+  // the app shell is keyed on companyId so every screen refetches for the new company
+  const switchCompany = useCallback(
+    (id: number) => {
+      const s = state.session
+      const company = s?.companies?.find((c) => c.id === id)
+      if (!s || !company || s.companyId === id) return patch({ roleMenuOpen: false })
+      setActiveCompany(company.id)
+      patch({
+        session: { ...s, company: company.name, companyId: company.id },
+        screen: 'dashboard',
+        roleMenuOpen: false,
+        notifOpen: false,
+        query: '',
+        statusFilter: 'all',
+        locFilter: 'all',
+        storageFilter: 'all',
+        cityFilter: 'all',
+        unitFilter: '',
+      })
+    },
+    [patch, state.session],
+  )
+
   const backToRole = useCallback(() => {
     if (otpTimer.current) clearInterval(otpTimer.current)
     patch({ loginStep: 'role', otpError: false, emailError: false })
@@ -410,12 +474,13 @@ export function usePortalState(defaultLang: Lang = 'en') {
 
   const backToEmail = useCallback(() => {
     if (otpTimer.current) clearInterval(otpTimer.current)
-    patch({ loginStep: 'email', otpError: false })
+    patch({ loginStep: 'email', otpError: false, pendingLogin: null })
   }, [patch])
 
   const logout = useCallback(() => {
     if (otpTimer.current) clearInterval(otpTimer.current)
-    patch({ screen: 'login', loginStep: API_ENABLED ? 'email' : 'role', pendingRole: null, roleMenuOpen: false, notifOpen: false, session: null, loginEmail: '' })
+    setActiveCompany(null)
+    patch({ screen: 'login', loginStep: API_ENABLED ? 'email' : 'role', pendingRole: null, pendingLogin: null, roleMenuOpen: false, notifOpen: false, session: null, loginEmail: '' })
   }, [patch])
 
   const setRole = useCallback(
@@ -1052,7 +1117,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
     ...helpers,
     // actions
     now, toast, go, toggleLang, enter, setLoginEmail, submitEmail, resendOtp, setOtpDigit,
-    otpKeyDown, verifyOtp, backToRole, backToEmail, logout, setRole, openItem, itemsAt,
+    otpKeyDown, verifyOtp, selectCompany, switchCompany, backToRole, backToEmail, logout, setRole, openItem, itemsAt,
     addImages, removeImage, openFlowRequest, closeRequestModal, submitRequest,
     approveReq, rejectReq, fulfilReq, toggleNotif, toggleRoleMenu, markAllRead,
     startAdd, cancelAdd, setAddVal, setAddType, commitAdd,

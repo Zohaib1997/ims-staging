@@ -1,6 +1,6 @@
 import { ROLES } from '../portal/data'
 import { usePortal } from '../portal/usePortal'
-import { IconBell, IconChevronDown, IconGlobe, IconMenu } from '../portal/icons'
+import { IconBell, IconBuilding, IconCheck, IconChevronDown, IconGlobe, IconMenu } from '../portal/icons'
 
 interface TopbarProps {
   mobile?: boolean
@@ -15,6 +15,7 @@ export default function Topbar({ mobile = false, onMenu }: TopbarProps) {
   const { state, ar, t, accent, accentDark } = p
   const r = ROLES[state.role]
   const unread = state.notifs.filter((n) => !n.read).length
+  const companies = state.session?.companies ?? []
   const dropdownWidth = 'min(340px, calc(100vw - 28px))'
 
   return (
@@ -184,6 +185,32 @@ export default function Topbar({ mobile = false, onMenu }: TopbarProps) {
                   <span style={{ display: 'block', fontSize: 11.5, color: '#7e93a0' }}>{ar ? r.ar : r.en}</span>
                 </span>
               </div>
+              {companies.length > 1 && (
+                <div style={{ padding: '8px 0' }}>
+                  <div style={{ padding: '4px 16px 6px', fontSize: 11, fontWeight: 700, letterSpacing: '.4px', textTransform: 'uppercase', color: '#8195a1' }}>
+                    {t.companyLabel}
+                  </div>
+                  {companies.map((c) => {
+                    const active = c.id === state.session?.companyId
+                    return (
+                      <button
+                        key={c.id}
+                        className="rp-row"
+                        onClick={() => p.switchCompany(c.id)}
+                        style={{
+                          width: '100%', padding: '9px 16px', border: 'none', background: active ? '#F2F8FB' : '#fff',
+                          cursor: active ? 'default' : 'pointer', textAlign: 'start', fontSize: 13,
+                          fontWeight: active ? 700 : 500, color: '#112A38', display: 'flex', alignItems: 'center', gap: 9,
+                        }}
+                      >
+                        <IconBuilding size={15} stroke={active ? accentDark : '#93a6b1'} />
+                        <span style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.name}</span>
+                        {active && <IconCheck size={14} stroke={accentDark} />}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
               <button
                 className="rp-signout"
                 onClick={p.logout}

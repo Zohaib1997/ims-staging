@@ -70,7 +70,8 @@ function Root() {
       {isLogin ? (
         <Login />
       ) : (
-        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+        // keyed on the company so switching remounts every screen and refetches its data
+        <div key={state.session?.companyId ?? 'none'} style={{ display: 'flex', flex: 1, minHeight: 0 }}>
           <Sidebar mobile={mobile} open={navOpen} onClose={() => setNavOpen(false)} />
           {mobile && navOpen && (
             <div

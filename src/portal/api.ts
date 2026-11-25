@@ -34,6 +34,17 @@ interface Envelope {
   code?: number
 }
 
+// Company the user picked after login (users can belong to several). Every
+// request carries it as `company_id` so the backend scopes data to that company.
+let activeCompanyId: number | null = null
+export function setActiveCompany(id: number | null) {
+  activeCompanyId = id
+}
+function withCompany(body: unknown): unknown {
+  if (activeCompanyId == null || !body || typeof body !== 'object' || Array.isArray(body)) return body
+  return { company_id: activeCompanyId, ...(body as Record<string, unknown>) }
+}
+
 async function post<T>(path: string, body: unknown, token?: string): Promise<ApiResult<T>> {
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' }
@@ -42,7 +53,7 @@ async function post<T>(path: string, body: unknown, token?: string): Promise<Api
       method: 'POST',
       headers,
       credentials: 'include', // send/receive the Odoo session cookie
-      body: JSON.stringify(body),
+      body: JSON.stringify(withCompany(body)),
     })
 
     let parsed: unknown = null
@@ -81,7 +92,9 @@ export interface VerifyData {
   email: string
   position: string
   position_label?: string
+  company_id?: number
   company_name?: string
+  companies?: { id: number; name: string }[] // every company the user can work in
   session_token: string
   refresh_token?: string
   expires_at?: string
@@ -355,7 +368,7 @@ export async function exportReport(
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/csv', Authorization: token },
       credentials: 'include',
-      body: JSON.stringify(params),
+      body: JSON.stringify(withCompany(params)),
     })
     const ct = res.headers.get('content-type') || ''
     if (!res.ok || !/csv|octet-stream|excel|spreadsheet/i.test(ct)) {
