@@ -2,14 +2,15 @@ import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { MON, REQSTATUS, ROLES, type FlowKey, type RequestStatus } from '../../portal/data'
 import { fulfillRequest, getInbound, getLocations, getOutbound, getTransfers, normalizeFlowList, normalizeLocations, rejectRequest, type FlowListPage } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
-import { IconInbound, IconOutbound, IconPlus, IconSearch, IconSwap } from '../../portal/icons'
+import { IconInbound, IconOutbound, IconPencil, IconPlus, IconSearch, IconSwap } from '../../portal/icons'
+import InboundCreateForm, { type InboundEdit } from '../InboundCreateForm'
 import Pagination from '../Pagination'
 import { usePaged } from '../usePaged'
 import Spinner from '../Spinner'
 
 // flexible text columns (minmax(0,…) so they ellipsis instead of expanding) + fixed
 // right-side columns so storage / qty / status / actions stay aligned across every row.
-const GRID = 'minmax(0,0.8fr) minmax(0,1fr) minmax(0,1.6fr) minmax(0,1.3fr) 120px 64px 132px 210px'
+const GRID = 'minmax(0,0.8fr) minmax(0,1fr) minmax(0,1.6fr) minmax(0,1.3fr) 120px 64px 132px 250px'
 const PAGE_SIZE = 6
 const API_PAGE_SIZE = 20
 
@@ -43,6 +44,7 @@ interface FlowRow {
   live: boolean
   numId: string
   actionable: boolean
+  portable: boolean
 }
 
 export default function Flow({ flowKey }: { flowKey: FlowKey }) {
@@ -134,6 +136,9 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
   }
   // fulfil/reject is an approval authority — supervisors & admins only (not officers)
   const canAct = permissions.canApprove
+  // check-ins can be edited by anyone who can raise them, until fulfilled/rejected
+  const canEdit = flowKey === 'inbound' && (permissions.canRequest || canAct)
+  const [editing, setEditing] = useState<InboundEdit | null>(null)
 
   const flowMeta: Record<FlowKey, { title: string; sub: string; createLabel: string; tint: string; color: string; icon: ReactNode; product: string; detail: string }> = {
     inbound: { title: t.inboundTitle, sub: t.inboundSub, createLabel: t.newInbound, tint: '#E3F3EB', color: '#0F7A52', icon: <IconInbound size={24} stroke="#0F7A52" />, product: t.colProductIn, detail: t.colTargetLoc },
@@ -186,6 +191,7 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
       live: false,
       numId: r.id,
       actionable: false,
+      portable: false,
     }
   })
   const paged = usePaged(demoRows, PAGE_SIZE, `${flowKey}|${state.role}|${state.lang}`)
@@ -217,6 +223,7 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
           live: true,
           numId: r.id,
           actionable: r.statusValue === 'pending' || r.statusValue === 'approved',
+          portable: /portab|محمول/i.test(r.storage),
         }
       })
     : []
@@ -361,7 +368,7 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
               </span>
               <span style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                 {row.live
-                  ? canAct && row.actionable && (
+                  ? row.actionable && (
                       <>
                         {(() => {
                           const fulfilling = actingId === `${row.numId}:fulfill`
@@ -369,6 +376,19 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
                           const rowBusy = fulfilling || rejecting
                           return (
                             <>
+                              {canEdit && (
+                                <button
+                                  title={t.edit}
+                                  aria-label={t.edit}
+                                  onClick={() => setEditing({ requestId: Number(row.numId), reference: row.id, product: row.product, qty: Number(row.qty) || 1, portable: row.portable, destName: row.to || row.detail })}
+                                  disabled={rowBusy}
+                                  style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#3c5666', width: 32, height: 32, borderRadius: 8, cursor: rowBusy ? 'wait' : 'pointer', opacity: rowBusy ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+                                >
+                                  <IconPencil size={15} />
+                                </button>
+                              )}
+                              {canAct && (
+                              <>
                               <button onClick={() => doAction(row.numId, 'fulfill')} disabled={rowBusy} style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 12.5, padding: '7px 14px', borderRadius: 8, cursor: rowBusy ? 'wait' : 'pointer', whiteSpace: 'nowrap', opacity: rowBusy ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                                 {fulfilling && <Spinner size={13} />}
                                 {t.fulfil}
@@ -377,6 +397,8 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
                                 {rejecting && <Spinner size={13} />}
                                 {t.reject}
                               </button>
+                              </>
+                              )}
                             </>
                           )
                         })()}
@@ -420,6 +442,8 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
           <Pagination page={paged.page} pageCount={paged.pageCount} total={paged.total} start={paged.start} end={paged.end} onPage={paged.setPage} />
         )}
       </div>
+
+      {editing && <InboundCreateForm edit={editing} onClose={() => setEditing(null)} />}
 
       {tip && (
         <div

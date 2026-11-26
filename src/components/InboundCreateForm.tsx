@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import {
   createInbound,
+  updateInbound,
   getCatalog,
   getCategories,
   getLocations,
@@ -37,13 +38,25 @@ function Label({ children, hint }: { children: React.ReactNode; hint?: string })
   )
 }
 
-export default function InboundCreateForm() {
+// An existing check-in being edited (only allowed before it's fulfilled).
+// The list only gives us names, so the destination is matched back by name.
+export interface InboundEdit {
+  requestId: number
+  reference: string
+  product: string
+  qty: number
+  portable: boolean
+  destName: string
+}
+
+export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdit; onClose?: () => void } = {}) {
   const p = usePortal()
   const { ar, t, accent, accentDark } = p
   const token = p.state.session?.token as string
+  const close = onClose ?? p.closeRequestModal
 
   const [mode, setMode] = useState<'new' | 'existing'>('new')
-  const [storageType, setStorageType] = useState<'warehouse' | 'portable'>('warehouse')
+  const [storageType, setStorageType] = useState<'warehouse' | 'portable'>(edit?.portable ? 'portable' : 'warehouse')
   const [cats, setCats] = useState<Category[]>([])
   const [warehouses, setWarehouses] = useState<LocSite[]>([])
   const [portables, setPortables] = useState<ShelfOpt[]>([])
@@ -54,7 +67,7 @@ export default function InboundCreateForm() {
   const [categoryId, setCategoryId] = useState('')
   const [color, setColor] = useState('')
   const [serial, setSerial] = useState('')
-  const [qty, setQty] = useState('1')
+  const [qty, setQty] = useState(edit ? String(edit.qty) : '1')
   // warehouse destination: pick a city, then a site in it, then a combined zone · shelf
   const [cityName, setCityName] = useState('')
   const [siteId, setSiteId] = useState('')
@@ -83,16 +96,33 @@ export default function InboundCreateForm() {
       setWarehouses(whs)
       setPortables(pt)
       setCategoryId(cs[0]?.id ?? '')
-      setCityName(firstSite?.city ?? '')
-      setSiteId(firstSite?.id ?? '')
-      setShelfId(firstSite?.zones[0]?.shelves[0]?.id ?? '')
-      setPortCity(pt[0]?.city ?? '')
-      setPortableId(pt[0]?.id ?? '')
+      // editing: preselect the request's current destination (matched by name)
+      const want = (edit?.destName || '').trim().toLowerCase()
+      const has = (...names: (string | undefined)[]) => !!want && names.some((n) => (n || '').trim().toLowerCase() === want)
+      let site = firstSite
+      let shelf = firstSite?.zones[0]?.shelves[0]?.id ?? ''
+      if (edit && !edit.portable) {
+        for (const w of whs)
+          for (const z of w.zones)
+            for (const s of z.shelves)
+              if (has(s.name, `${z.name} · ${s.name}`)) {
+                site = w
+                shelf = s.id
+              }
+      }
+      const unit = (edit?.portable && (loc?.portable ?? []).find((u) => has(u.name, u.tag, `${u.name} · ${u.tag}`))) || null
+      setCityName(site?.city ?? '')
+      setSiteId(site?.id ?? '')
+      setShelfId(shelf)
+      setPortCity(unit?.city ?? pt[0]?.city ?? '')
+      setPortableId(unit?.id ?? pt[0]?.id ?? '')
       setOptsLoading(false)
     })()
     return () => {
       cancelled = true
     }
+    // the edit target is fixed for the lifetime of the modal
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token])
 
   // ---- warehouse: pick a city, then a site in it, then a combined zone · shelf ----
@@ -162,11 +192,12 @@ export default function InboundCreateForm() {
   const lotInvalid = trackExpiry && !lotExpiryValid
   // fall back to a lot number derived from the expiry date, e.g. LOT-20260630(-01 on collision risk)
   const lotNumberOrAuto = () => lotNumber.trim() || `LOT-${lotExpiry.replace(/-/g, '')}`
-  const invalid =
-    qtyN < 1 ||
-    !destId ||
-    lotInvalid ||
-    (mode === 'new' ? !productName.trim() || !categoryId : !existingId)
+  const invalid = edit
+    ? qtyN < 1 || !destId
+    : qtyN < 1 ||
+      !destId ||
+      lotInvalid ||
+      (mode === 'new' ? !productName.trim() || !categoryId : !existingId)
 
   const addPhotos = (files: FileList | null) => {
     Array.from(files || []).slice(0, 5).forEach((file) => {
@@ -187,6 +218,18 @@ export default function InboundCreateForm() {
       storageType === 'warehouse'
         ? { storage_type: 'warehouse' as const, shelf_id: Number(destId) }
         : { storage_type: 'portable' as const, portable_storage_id: Number(destId) }
+    if (edit) {
+      const res = await updateInbound(token, { request_id: edit.requestId, quantity, ...dest })
+      setBusy(false)
+      if (res.ok) {
+        close()
+        p.toast(ar ? 'تم تحديث طلب الاستلام' : 'Check-in updated')
+        p.refreshData()
+      } else {
+        setError(res.error || (ar ? 'تعذّر الحفظ' : 'Could not save'))
+      }
+      return
+    }
     const lot = trackExpiry ? { lot_number: lotNumberOrAuto(), lot_expiry: lotExpiry } : {}
     const body =
       mode === 'new'
@@ -266,11 +309,11 @@ export default function InboundCreateForm() {
   )
 
   return (
-    <div onClick={p.closeRequestModal} style={{ position: 'fixed', inset: 0, background: 'rgba(11,42,59,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, backdropFilter: 'blur(2px)' }}>
+    <div onClick={close} style={{ position: 'fixed', inset: 0, background: 'rgba(11,42,59,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, backdropFilter: 'blur(2px)' }}>
       <div onClick={(e) => e.stopPropagation()} style={{ background: '#fff', borderRadius: 18, width: 480, maxWidth: '92vw', padding: 28, animation: 'rpFadeUp .2s ease', maxHeight: '90vh', overflow: 'auto' }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 6 }}>
-          <h2 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>{t.newInbound}</h2>
-          <button onClick={p.closeRequestModal} style={{ border: 'none', background: '#F1F5F7', width: 32, height: 32, borderRadius: 8, cursor: 'pointer', color: '#5b7280', fontSize: 17 }}>×</button>
+          <h2 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>{edit ? `${t.edit} · ${edit.reference}` : t.newInbound}</h2>
+          <button onClick={close} style={{ border: 'none', background: '#F1F5F7', width: 32, height: 32, borderRadius: 8, cursor: 'pointer', color: '#5b7280', fontSize: 17 }}>×</button>
         </div>
         <p style={{ fontSize: 13.5, color: '#7e93a0', margin: '0 0 20px' }}>{t.inboundSub}</p>
 
@@ -279,6 +322,20 @@ export default function InboundCreateForm() {
             {Array.from({ length: 4 }).map((_, i) => (
               <span key={i} className="rp-skel" style={{ height: 44, borderRadius: 10 }} />
             ))}
+          </div>
+        ) : edit ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div>
+              <Label>{t.productName}</Label>
+              <div style={{ ...inputBase, display: 'flex', alignItems: 'center', background: '#F1F5F7', color: '#5b7280' }}>{edit.product}</div>
+            </div>
+            {destBlock}
+            {qtyField}
+            {error && <p style={{ color: '#C23B3B', fontSize: 12.5, fontWeight: 600, margin: 0 }}>{error}</p>}
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 4 }}>
+              <button onClick={close} style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#1c3a4a', fontWeight: 600, fontSize: 14, padding: '11px 20px', borderRadius: 10, cursor: 'pointer' }}>{t.cancel}</button>
+              <button onClick={submit} disabled={invalid || busy} style={{ border: 'none', background: invalid || busy ? '#cfdbe2' : accent, color: invalid || busy ? '#8aa0ad' : '#042331', fontWeight: 700, fontSize: 14, padding: '11px 24px', borderRadius: 10, cursor: invalid || busy ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8 }}>{busy && <Spinner />}{t.saveChanges}</button>
+            </div>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>

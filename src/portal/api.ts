@@ -513,6 +513,18 @@ export function createInbound(token: string, body: InboundCreateBody): Promise<A
   return post('/inventory/inbound/create', body, token)
 }
 
+// ---- inbound update (edit a check-in before it's fulfilled) ----------------
+export interface InboundUpdateBody {
+  request_id: number
+  quantity: number
+  storage_type: 'warehouse' | 'portable'
+  shelf_id?: number
+  portable_storage_id?: number
+}
+export function updateInbound(token: string, body: InboundUpdateBody): Promise<ApiResult<unknown>> {
+  return post('/inventory/inbound/update', body, token)
+}
+
 // ---- outbound create (check-out) -------------------------------------------
 export interface OutboundCreateBody {
   item_id: number
