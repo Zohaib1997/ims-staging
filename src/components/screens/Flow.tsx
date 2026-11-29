@@ -1,8 +1,10 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { MON, REQSTATUS, ROLES, type FlowKey, type RequestStatus } from '../../portal/data'
-import { fulfillRequest, getInbound, getLocations, getOutbound, getTransfers, normalizeFlowList, normalizeLocations, rejectRequest, type FlowListPage } from '../../portal/api'
+import { fulfillRequest, getCatalog, getInbound, getLocations, getOutbound, getTransfers, normalizeCatalog, normalizeFlowList, normalizeLocations, rejectRequest, type FlowListPage, type FlowRowData, type SavedPhoto } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
-import { IconInbound, IconOutbound, IconPencil, IconPlus, IconSearch, IconSwap } from '../../portal/icons'
+import { IconCamera, IconInbound, IconOutbound, IconPencil, IconPlus, IconPrinter, IconSearch, IconSwap } from '../../portal/icons'
+import InboundPhotosModal, { type PhotoTarget } from '../InboundPhotosModal'
+import { inboundBarcode, printBarcode } from '../../portal/barcode'
 import InboundCreateForm, { type InboundEdit } from '../InboundCreateForm'
 import Pagination from '../Pagination'
 import { usePaged } from '../usePaged'
@@ -11,6 +13,8 @@ import Spinner from '../Spinner'
 // flexible text columns (minmax(0,…) so they ellipsis instead of expanding) + fixed
 // right-side columns so storage / qty / status / actions stay aligned across every row.
 const GRID = 'minmax(0,0.8fr) minmax(0,1fr) minmax(0,1.6fr) minmax(0,1.3fr) 120px 64px 132px 250px'
+// inbound has a wider actions column (photo · edit · print barcode · fulfil · reject)
+const GRID_INBOUND = 'minmax(0,0.8fr) minmax(0,1fr) minmax(0,1.5fr) minmax(0,1.2fr) 110px 56px 132px 330px'
 const PAGE_SIZE = 6
 const API_PAGE_SIZE = 20
 
@@ -45,6 +49,10 @@ interface FlowRow {
   numId: string
   actionable: boolean
   portable: boolean
+  rejected: boolean
+  barcode: string
+  photos: SavedPhoto[]
+  src?: FlowRowData // live rows: the API row, for pre-filling the edit form
 }
 
 export default function Flow({ flowKey }: { flowKey: FlowKey }) {
@@ -110,6 +118,39 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
       cancelled = true
     }
   }, [liveFlow, token])
+  // inbound barcodes need each product's serial number; the inbound list doesn't carry it,
+  // so look it up from the catalog (item code, e.g. "RP-0001") by item id, else by name
+  const [serialOf, setSerialOf] = useState<{ byId: Record<string, string>; byName: Record<string, string> }>({ byId: {}, byName: {} })
+  useEffect(() => {
+    if (!liveFlow || !token || flowKey !== 'inbound') return
+    let cancelled = false
+    ;(async () => {
+      const byId: Record<string, string> = {}
+      const byName: Record<string, string> = {}
+      const dupes = new Set<string>()
+      for (let page = 1, pages = 1; page <= pages && page <= 10; page++) {
+        const res = await getCatalog(token, { page, page_size: 100, search: '' })
+        if (cancelled) return
+        const cat = res.ok ? normalizeCatalog(res.data) : null
+        if (!cat) break
+        pages = cat.totalPages
+        for (const i of cat.items) {
+          if (!i.code || i.code === i.id) continue
+          byId[i.id] = i.code
+          const key = i.name.trim().toLowerCase()
+          if (byName[key] && byName[key] !== i.code) dupes.add(key) // same name, different products — don't guess
+          byName[key] = i.code
+        }
+      }
+      for (const k of dupes) delete byName[k]
+      setSerialOf({ byId, byName })
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [liveFlow, token, flowKey, state.dataNonce])
+  const serialFor = (r: FlowRowData) => r.serial || serialOf.byId[r.itemId] || serialOf.byName[r.product.trim().toLowerCase()] || ''
+
   const enrich = (name: string) => shelfPath[(name || '').trim().toLowerCase()] || name
 
   // route tooltip (fixed-position so it escapes the table's overflow clipping)
@@ -139,6 +180,24 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
   // check-ins can be edited by anyone who can raise them, until fulfilled/rejected
   const canEdit = flowKey === 'inbound' && (permissions.canRequest || canAct)
   const [editing, setEditing] = useState<InboundEdit | null>(null)
+  const [photoTarget, setPhotoTarget] = useState<PhotoTarget | null>(null)
+  const isInbound = flowKey === 'inbound'
+  const hoverLabel = (label: string) => ({
+    'aria-label': label,
+    onMouseEnter: (e: MouseEvent) => {
+      const r = e.currentTarget.getBoundingClientRect()
+      setTip({ lines: [label], x: r.left, y: r.top })
+    },
+    onMouseLeave: () => setTip(null),
+  })
+  const iconBtn = (busy: boolean) => ({
+    position: 'relative' as const, border: '1px solid #D7E0E6', background: '#fff', color: '#3c5666', width: 32, height: 32, borderRadius: 8,
+    cursor: busy ? 'wait' : 'pointer', opacity: busy ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+  })
+  const grid = isInbound ? GRID_INBOUND : GRID
+  const print = (row: FlowRow) => {
+    if (!printBarcode(row.barcode, [row.product, row.id])) p.toast(ar ? 'اسمح بالنوافذ المنبثقة للطباعة' : 'Allow pop-ups to print')
+  }
 
   const flowMeta: Record<FlowKey, { title: string; sub: string; createLabel: string; tint: string; color: string; icon: ReactNode; product: string; detail: string }> = {
     inbound: { title: t.inboundTitle, sub: t.inboundSub, createLabel: t.newInbound, tint: '#E3F3EB', color: '#0F7A52', icon: <IconInbound size={24} stroke="#0F7A52" />, product: t.colProductIn, detail: t.colTargetLoc },
@@ -192,6 +251,9 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
       numId: r.id,
       actionable: false,
       portable: false,
+      rejected: r.status === 'rejected',
+      barcode: '',
+      photos: [],
     }
   })
   const paged = usePaged(demoRows, PAGE_SIZE, `${flowKey}|${state.role}|${state.lang}`)
@@ -224,6 +286,10 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
           numId: r.id,
           actionable: r.statusValue === 'pending' || r.statusValue === 'approved',
           portable: /portab|محمول/i.test(r.storage),
+          rejected: r.statusValue === 'rejected',
+          barcode: inboundBarcode(serialFor(r), r.product === '—' ? '' : r.product, r.qty, r.reference),
+          photos: r.photos,
+          src: r,
         }
       })
     : []
@@ -304,10 +370,10 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
 
       <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, overflow: 'hidden' }}>
         <div style={{ overflowX: 'auto' }}>
-        <div style={{ minWidth: 1000 }}>
+        <div style={{ minWidth: isInbound ? 1100 : 1000 }}>
         <div
           style={{
-            display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '12px 20px', background: '#F6F9FB',
+            display: 'grid', gridTemplateColumns: grid, gap: 12, padding: '12px 20px', background: '#F6F9FB',
             borderBottom: '1px solid #E8EEF2', fontSize: 11, fontWeight: 700, letterSpacing: '.4px',
             textTransform: 'uppercase', color: '#8195a1',
           }}
@@ -324,7 +390,7 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
 
         {loading ? (
           Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} style={{ display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '16px 20px', borderBottom: '1px solid #F2F5F7', alignItems: 'center' }}>
+            <div key={i} style={{ display: 'grid', gridTemplateColumns: grid, gap: 12, padding: '16px 20px', borderBottom: '1px solid #F2F5F7', alignItems: 'center' }}>
               <span className="rp-skel" style={{ height: 12, width: '80%' }} />
               <span className="rp-skel" style={{ height: 12, width: '85%' }} />
               <span className="rp-skel" style={{ height: 12, width: '70%' }} />
@@ -339,14 +405,14 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
           <div style={{ padding: 56, textAlign: 'center', color: '#9aabb6' }}>{t.noRequests}</div>
         ) : (
           rows.map((row) => (
-            <div key={row.key} style={{ display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '14px 20px', borderBottom: '1px solid #F2F5F7', alignItems: 'center' }}>
+            <div key={row.key} style={{ display: 'grid', gridTemplateColumns: grid, gap: 12, padding: '14px 20px', borderBottom: '1px solid #F2F5F7', alignItems: 'center' }}>
               <span style={{ fontSize: 12.5, fontWeight: 700, color: '#6c8392', letterSpacing: '.3px' }}>{row.id}</span>
               <span style={{ fontSize: 12.5, color: '#5b7280', whiteSpace: 'nowrap' }}>{row.date}</span>
               <div onClick={() => row.openItemId && p.openItem(row.openItemId)} style={{ minWidth: 0, cursor: row.openItemId ? 'pointer' : 'default' }}>
                 <div className={row.openItemId ? 'rp-link' : undefined} style={{ fontSize: 13.5, fontWeight: 600, color: '#1c3a4a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {row.product}
                 </div>
-                <div style={{ fontSize: 11.5, color: '#93a6b1', marginTop: 2 }}>{row.requester}</div>
+                {!isInbound && <div style={{ fontSize: 11.5, color: '#93a6b1', marginTop: 2 }}>{row.requester}</div>}
               </div>
               <span
                 onMouseEnter={(e) => showTip(e, row)}
@@ -368,7 +434,7 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
               </span>
               <span style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                 {row.live
-                  ? row.actionable && (
+                  ? (
                       <>
                         {(() => {
                           const fulfilling = actingId === `${row.numId}:fulfill`
@@ -376,18 +442,47 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
                           const rowBusy = fulfilling || rejecting
                           return (
                             <>
-                              {canEdit && (
+                              {canEdit && row.actionable && (
                                 <button
-                                  title={t.edit}
-                                  aria-label={t.edit}
-                                  onClick={() => setEditing({ requestId: Number(row.numId), reference: row.id, product: row.product, qty: Number(row.qty) || 1, portable: row.portable, destName: row.to || row.detail })}
+                                  {...hoverLabel(t.uploadPhotos)}
+                                  onClick={() => setPhotoTarget({ requestId: Number(row.numId), reference: row.id, product: row.product, photos: row.photos })}
                                   disabled={rowBusy}
-                                  style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#3c5666', width: 32, height: 32, borderRadius: 8, cursor: rowBusy ? 'wait' : 'pointer', opacity: rowBusy ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+                                  style={iconBtn(rowBusy)}
+                                >
+                                  <IconCamera size={15} />
+                                  {row.photos.length > 0 && (
+                                    <span style={{ position: 'absolute', top: -6, insetInlineEnd: -6, minWidth: 16, height: 16, padding: '0 4px', borderRadius: 999, background: '#0F7A52', color: '#fff', fontSize: 10, fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                                      {row.photos.length}
+                                    </span>
+                                  )}
+                                </button>
+                              )}
+                              {canEdit && row.actionable && (
+                                <button
+                                  {...hoverLabel(t.edit)}
+                                  onClick={() => {
+                                    const r = row.src
+                                    setEditing({
+                                      requestId: Number(row.numId), reference: row.id, product: row.product, qty: Number(row.qty) || 1,
+                                      portable: row.portable, destName: row.to || row.detail, photos: row.photos,
+                                      itemId: r?.itemId ?? '', categoryId: r?.categoryId ?? '', category: r?.category ?? '', color: r?.color ?? '',
+                                      serial: r?.serial ?? '', lotNumber: r?.lotNumber ?? '', lotExpiry: r?.lotExpiry ?? '',
+                                      shelfId: r?.shelfId ?? '', portableId: r?.portableId ?? '',
+                                    })
+                                  }}
+                                  disabled={rowBusy}
+                                  style={iconBtn(rowBusy)}
                                 >
                                   <IconPencil size={15} />
                                 </button>
                               )}
-                              {canAct && (
+                              {/* print the barcode label — open and fulfilled check-ins (fulfilled rows show only this) */}
+                              {isInbound && !row.rejected && (
+                                <button {...hoverLabel(t.printBarcode)} onClick={() => { setTip(null); print(row) }} disabled={rowBusy} style={iconBtn(rowBusy)}>
+                                  <IconPrinter size={15} />
+                                </button>
+                              )}
+                              {canAct && row.actionable && (
                               <>
                               <button onClick={() => doAction(row.numId, 'fulfill')} disabled={rowBusy} style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 12.5, padding: '7px 14px', borderRadius: 8, cursor: rowBusy ? 'wait' : 'pointer', whiteSpace: 'nowrap', opacity: rowBusy ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                                 {fulfilling && <Spinner size={13} />}
@@ -444,6 +539,7 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
       </div>
 
       {editing && <InboundCreateForm edit={editing} onClose={() => setEditing(null)} />}
+      {photoTarget && <InboundPhotosModal target={photoTarget} onClose={() => setPhotoTarget(null)} />}
 
       {tip && (
         <div

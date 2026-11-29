@@ -2,6 +2,7 @@ import { useEffect, useState, type CSSProperties } from 'react'
 import {
   createInbound,
   updateInbound,
+  uploadInboundPhotos,
   getCatalog,
   getCategories,
   getLocations,
@@ -12,6 +13,7 @@ import {
   type CatalogItem,
   type Category,
   type LocSite,
+  type SavedPhoto,
 } from '../portal/api'
 import { usePortal } from '../portal/usePortal'
 import { IconPlus } from '../portal/icons'
@@ -28,6 +30,13 @@ const inputBase: CSSProperties = {
   width: '100%', height: 44, border: '1px solid #E2E9EE', borderRadius: 10, padding: '0 13px',
   fontSize: 13.5, color: '#112A38', background: '#F8FAFB', outline: 'none',
 }
+// the small × on a photo thumbnail
+const removeBtn: CSSProperties = {
+  position: 'absolute', top: 3, insetInlineEnd: 3, width: 19, height: 19, borderRadius: '50%', border: 'none',
+  background: 'rgba(11,42,59,0.78)', color: '#fff', fontSize: 12, lineHeight: 1, cursor: 'pointer',
+}
+// a locked value shown in the shape of an input (e.g. serial number while editing)
+const readOnly: CSSProperties = { ...inputBase, display: 'flex', alignItems: 'center', background: '#F1F5F7', color: '#5b7280' }
 
 function Label({ children, hint }: { children: React.ReactNode; hint?: string }) {
   return (
@@ -38,8 +47,8 @@ function Label({ children, hint }: { children: React.ReactNode; hint?: string })
   )
 }
 
-// An existing check-in being edited (only allowed before it's fulfilled).
-// The list only gives us names, so the destination is matched back by name.
+// An existing check-in being edited (only allowed before it's fulfilled). Pre-filled from
+// the list row; ids are used when the backend returns them, otherwise names are matched.
 export interface InboundEdit {
   requestId: number
   reference: string
@@ -47,6 +56,16 @@ export interface InboundEdit {
   qty: number
   portable: boolean
   destName: string
+  itemId: string
+  categoryId: string
+  category: string
+  color: string
+  serial: string
+  lotNumber: string
+  lotExpiry: string
+  shelfId: string
+  portableId: string
+  photos: SavedPhoto[] // already uploaded — shown (removable), not re-sent
 }
 
 export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdit; onClose?: () => void } = {}) {
@@ -55,7 +74,7 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const token = p.state.session?.token as string
   const close = onClose ?? p.closeRequestModal
 
-  const [mode, setMode] = useState<'new' | 'existing'>('new')
+  const [mode, setMode] = useState<'new' | 'existing'>(edit?.itemId ? 'existing' : 'new')
   const [storageType, setStorageType] = useState<'warehouse' | 'portable'>(edit?.portable ? 'portable' : 'warehouse')
   const [cats, setCats] = useState<Category[]>([])
   const [warehouses, setWarehouses] = useState<LocSite[]>([])
@@ -63,10 +82,10 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const [items, setItems] = useState<CatalogItem[]>([])
   const [optsLoading, setOptsLoading] = useState(true)
 
-  const [productName, setProductName] = useState('')
+  const [productName, setProductName] = useState(edit?.product ?? '')
   const [categoryId, setCategoryId] = useState('')
-  const [color, setColor] = useState('')
-  const [serial, setSerial] = useState('')
+  const [color, setColor] = useState(edit?.color ?? '')
+  const [serial, setSerial] = useState(edit?.serial ?? '')
   const [qty, setQty] = useState(edit ? String(edit.qty) : '1')
   // warehouse destination: pick a city, then a site in it, then a combined zone · shelf
   const [cityName, setCityName] = useState('')
@@ -76,8 +95,10 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const [portableId, setPortableId] = useState('')
   const [photos, setPhotos] = useState<string[]>([])
   const [existingId, setExistingId] = useState('')
-  const [lotNumber, setLotNumber] = useState('')
-  const [lotExpiry, setLotExpiry] = useState('')
+  const [lotNumber, setLotNumber] = useState(edit?.lotNumber ?? '')
+  const [lotExpiry, setLotExpiry] = useState(edit?.lotExpiry ?? '')
+  const [removedPhotos, setRemovedPhotos] = useState<string[]>([]) // saved photos marked for deletion
+  const savedPhotos = (edit?.photos ?? []).filter((ph) => !removedPhotos.includes(ph.ref))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -95,8 +116,10 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
       setCats(cs)
       setWarehouses(whs)
       setPortables(pt)
-      setCategoryId(cs[0]?.id ?? '')
-      // editing: preselect the request's current destination (matched by name)
+      // editing: preselect the request's category (by id, else name)
+      const editCat = edit && cs.find((c) => c.id === edit.categoryId || (!!edit.category && c.name.trim().toLowerCase() === edit.category.trim().toLowerCase()))
+      setCategoryId(editCat?.id ?? cs[0]?.id ?? '')
+      // editing: preselect the request's current destination (by id, else matched by name)
       const want = (edit?.destName || '').trim().toLowerCase()
       const has = (...names: (string | undefined)[]) => !!want && names.some((n) => (n || '').trim().toLowerCase() === want)
       let site = firstSite
@@ -105,12 +128,12 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
         for (const w of whs)
           for (const z of w.zones)
             for (const s of z.shelves)
-              if (has(s.name, `${z.name} · ${s.name}`)) {
+              if (s.id === edit.shelfId || (!edit.shelfId && has(s.name, `${z.name} · ${s.name}`))) {
                 site = w
                 shelf = s.id
               }
       }
-      const unit = (edit?.portable && (loc?.portable ?? []).find((u) => has(u.name, u.tag, `${u.name} · ${u.tag}`))) || null
+      const unit = (edit?.portable && (loc?.portable ?? []).find((u) => u.id === edit.portableId || (!edit.portableId && has(u.name, u.tag, `${u.name} · ${u.tag}`)))) || null
       setCityName(site?.city ?? '')
       setSiteId(site?.id ?? '')
       setShelfId(shelf)
@@ -167,13 +190,16 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
       // check-in ADDS stock, so keep zero-on-hand items too — you can receive stock into them
       const list = (res.ok && normalizeCatalog(res.data)?.items) || []
       setItems(list)
-      // default to the first non-expired item (expired ones are disabled in the dropdown)
+      // editing: keep the request's item; otherwise default to the first non-expired item
       const t0 = new Date().toLocaleDateString('en-CA')
-      setExistingId((list.find((i) => !isExpired(i, t0)) || list[0])?.id ?? '')
+      const editItem = edit?.itemId && list.find((i) => i.id === edit.itemId)
+      setExistingId((editItem || list.find((i) => !isExpired(i, t0)) || list[0])?.id ?? '')
     })()
     return () => {
       cancelled = true
     }
+    // the edit target is fixed for the lifetime of the modal
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, token])
 
   const selectedCat = cats.find((c) => c.id === categoryId)
@@ -187,17 +213,17 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const onHandInfo = mode === 'existing' && selectedItem ? selectedItem.qty : null
   // today as local YYYY-MM-DD — a new lot can't already be expired
   const today = new Date().toLocaleDateString('en-CA')
-  const lotExpiryValid = !!lotExpiry && lotExpiry >= today
+  // editing may keep the lot's saved expiry even if it's already past
+  const lotExpiryValid = !!lotExpiry && (lotExpiry >= today || lotExpiry === edit?.lotExpiry)
   // lot number is optional — only the expiry is required for tracked items
   const lotInvalid = trackExpiry && !lotExpiryValid
   // fall back to a lot number derived from the expiry date, e.g. LOT-20260630(-01 on collision risk)
   const lotNumberOrAuto = () => lotNumber.trim() || `LOT-${lotExpiry.replace(/-/g, '')}`
-  const invalid = edit
-    ? qtyN < 1 || !destId
-    : qtyN < 1 ||
-      !destId ||
-      lotInvalid ||
-      (mode === 'new' ? !productName.trim() || !categoryId : !existingId)
+  const invalid =
+    qtyN < 1 ||
+    !destId ||
+    lotInvalid ||
+    (mode === 'new' ? !productName.trim() || !categoryId : edit ? !productName.trim() : !existingId)
 
   const addPhotos = (files: FileList | null) => {
     Array.from(files || []).slice(0, 5).forEach((file) => {
@@ -218,8 +244,32 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
       storageType === 'warehouse'
         ? { storage_type: 'warehouse' as const, shelf_id: Number(destId) }
         : { storage_type: 'portable' as const, portable_storage_id: Number(destId) }
+    const lot = trackExpiry ? { lot_number: lotNumberOrAuto(), lot_expiry: lotExpiry } : {}
+    const body =
+      mode === 'new'
+        ? {
+            product_name: productName.trim(),
+            product_category_id: Number(categoryId),
+            quantity,
+            ...dest,
+            ...(serial.trim() && !edit ? { serial_number: serial.trim() } : {}),
+            ...(color.trim() ? { color: color.trim() } : {}),
+            ...(photos.length && !edit ? { photos } : {}),
+            ...lot,
+          }
+        : edit
+          ? // editing: the item itself can't change (backend rule) — only its name, stock details and photos
+            { product_name: productName.trim(), quantity, ...dest, ...lot }
+          : { item_id: Number(existingId), quantity, ...dest, ...lot }
     if (edit) {
-      const res = await updateInbound(token, { request_id: edit.requestId, quantity, ...dest })
+      // 1) the check-in's details
+      let res = await updateInbound(token, { ...body, request_id: edit.requestId })
+      // 2) photo changes as their own photos-only call — same request the camera window makes,
+      //    so added / removed photos land (and the camera badge count updates on reload)
+      if (res.ok && (photos.length || removedPhotos.length)) {
+        res = await uploadInboundPhotos(token, edit.requestId, photos, removedPhotos)
+        if (!res.ok) p.refreshData() // details did save — show them even though the photos failed
+      }
       setBusy(false)
       if (res.ok) {
         close()
@@ -230,20 +280,6 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
       }
       return
     }
-    const lot = trackExpiry ? { lot_number: lotNumberOrAuto(), lot_expiry: lotExpiry } : {}
-    const body =
-      mode === 'new'
-        ? {
-            product_name: productName.trim(),
-            product_category_id: Number(categoryId),
-            quantity,
-            ...dest,
-            ...(serial.trim() ? { serial_number: serial.trim() } : {}),
-            ...(color.trim() ? { color: color.trim() } : {}),
-            ...(photos.length ? { photos } : {}),
-            ...lot,
-          }
-        : { item_id: Number(existingId), quantity, ...dest, ...lot }
     const res = await createInbound(token, body)
     setBusy(false)
     if (res.ok) {
@@ -301,6 +337,34 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
       )}
     </div>
   )
+  const thumb = (src: string): CSSProperties => ({
+    position: 'relative', width: 68, height: 68, borderRadius: 10, overflow: 'hidden', border: '1px solid #E2E9EE',
+    backgroundSize: 'cover', backgroundPosition: 'center', backgroundImage: `url(${src})`, flexShrink: 0,
+  })
+  const photosBlock = (
+    <div>
+      <Label hint={t.optional}>{t.photos}</Label>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+        {/* already uploaded (editing) — open full size in a new tab */}
+        {savedPhotos.map((ph) => (
+          <div key={`saved-${ph.ref}`} title={t.currentPhotos} style={thumb(ph.src)}>
+            <a href={ph.src} target="_blank" rel="noreferrer" style={{ position: 'absolute', inset: 0 }} />
+            <button onClick={() => setRemovedPhotos((prev) => [...prev, ph.ref])} title={t.remove} aria-label={t.remove} style={removeBtn}>×</button>
+          </div>
+        ))}
+        {photos.map((src, i) => (
+          <div key={i} style={thumb(src)}>
+            <button onClick={() => setPhotos((prev) => prev.filter((_, j) => j !== i))} title={t.remove} aria-label={t.remove} style={removeBtn}>×</button>
+          </div>
+        ))}
+        <label className="rp-upload" style={{ width: 68, height: 68, borderRadius: 10, border: '1.5px dashed #C3D2DC', background: '#F8FAFB', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4, cursor: 'pointer', color: '#7e93a0' }}>
+          <IconPlus size={20} width={2} />
+          <span style={{ fontSize: 10, fontWeight: 600 }}>{t.addPhoto}</span>
+          <input type="file" accept="image/*" multiple onChange={(e) => addPhotos(e.target.files)} style={{ display: 'none' }} />
+        </label>
+      </div>
+    </div>
+  )
   const qtyField = (
     <div>
       <Label hint={onHandInfo != null ? `${onHandInfo} ${t.onHand}` : undefined}>{t.quantity}</Label>
@@ -323,26 +387,15 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
               <span key={i} className="rp-skel" style={{ height: 44, borderRadius: 10 }} />
             ))}
           </div>
-        ) : edit ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div>
-              <Label>{t.productName}</Label>
-              <div style={{ ...inputBase, display: 'flex', alignItems: 'center', background: '#F1F5F7', color: '#5b7280' }}>{edit.product}</div>
-            </div>
-            {destBlock}
-            {qtyField}
-            {error && <p style={{ color: '#C23B3B', fontSize: 12.5, fontWeight: 600, margin: 0 }}>{error}</p>}
-            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 4 }}>
-              <button onClick={close} style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#1c3a4a', fontWeight: 600, fontSize: 14, padding: '11px 20px', borderRadius: 10, cursor: 'pointer' }}>{t.cancel}</button>
-              <button onClick={submit} disabled={invalid || busy} style={{ border: 'none', background: invalid || busy ? '#cfdbe2' : accent, color: invalid || busy ? '#8aa0ad' : '#042331', fontWeight: 700, fontSize: 14, padding: '11px 24px', borderRadius: 10, cursor: invalid || busy ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8 }}>{busy && <Spinner />}{t.saveChanges}</button>
-            </div>
-          </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button onClick={() => setMode('new')} style={seg(mode === 'new')}>{t.modeNew}</button>
-              <button onClick={() => setMode('existing')} style={seg(mode === 'existing')}>{t.modeExisting}</button>
-            </div>
+            {/* a check-in's type is fixed once raised — only choose it when creating */}
+            {!edit && (
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button onClick={() => setMode('new')} style={seg(mode === 'new')}>{t.modeNew}</button>
+                <button onClick={() => setMode('existing')} style={seg(mode === 'existing')}>{t.modeExisting}</button>
+              </div>
+            )}
 
             {mode === 'new' ? (
               <>
@@ -365,44 +418,51 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
                     <input value={color} onChange={(e) => setColor(e.target.value)} className="rp-input" style={inputBase} />
                   </div>
                   <div style={{ flex: 1 }}>
-                    <Label hint={t.optional}>{t.serialNumber}</Label>
-                    <input value={serial} onChange={(e) => setSerial(e.target.value)} placeholder="RP-1051" className="rp-input" style={inputBase} />
+                    <Label hint={edit ? undefined : t.optional}>{t.serialNumber}</Label>
+                    {edit ? (
+                      <div style={readOnly}>{serial || '—'}</div>
+                    ) : (
+                      <input value={serial} onChange={(e) => setSerial(e.target.value)} placeholder="RP-1051" className="rp-input" style={inputBase} />
+                    )}
                   </div>
                 </div>
-                <div>
-                  <Label hint={t.optional}>{t.photos}</Label>
-                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-                    {photos.map((src, i) => (
-                      <div key={i} style={{ position: 'relative', width: 68, height: 68, borderRadius: 10, overflow: 'hidden', border: '1px solid #E2E9EE', backgroundSize: 'cover', backgroundPosition: 'center', backgroundImage: `url(${src})` }}>
-                        <button onClick={() => setPhotos((prev) => prev.filter((_, j) => j !== i))} style={{ position: 'absolute', top: 3, insetInlineEnd: 3, width: 19, height: 19, borderRadius: '50%', border: 'none', background: 'rgba(11,42,59,0.78)', color: '#fff', fontSize: 12, lineHeight: 1, cursor: 'pointer' }}>×</button>
-                      </div>
-                    ))}
-                    <label className="rp-upload" style={{ width: 68, height: 68, borderRadius: 10, border: '1.5px dashed #C3D2DC', background: '#F8FAFB', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4, cursor: 'pointer', color: '#7e93a0' }}>
-                      <IconPlus size={20} width={2} />
-                      <span style={{ fontSize: 10, fontWeight: 600 }}>{t.addPhoto}</span>
-                      <input type="file" accept="image/*" multiple onChange={(e) => addPhotos(e.target.files)} style={{ display: 'none' }} />
-                    </label>
-                  </div>
-                </div>
+                {photosBlock}
                 {destBlock}
                 {qtyField}
               </>
             ) : (
               <>
+                {edit ? (
+                  // editing: the item can't be swapped — its name can be corrected, its serial can't
+                  <div style={{ display: 'flex', gap: 12 }}>
+                    <div style={{ flex: 1.4 }}>
+                      <Label>{t.productName}</Label>
+                      <input value={productName} onChange={(e) => setProductName(e.target.value)} className="rp-input" style={inputBase} />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <Label>{t.serialNumber}</Label>
+                      <div style={readOnly}>{selectedItem?.code || edit.serial || '—'}</div>
+                    </div>
+                  </div>
+                ) : (
                 <div>
                   <Label>{t.selectItem}</Label>
-                  <SearchSelect
-                    ar={ar}
-                    value={existingId}
-                    onChange={setExistingId}
-                    placeholder={t.noItemsHere}
-                    options={items.map((i) => {
-                      const expired = isExpired(i, today)
-                      const base = `${i.code ? `${i.code} · ` : ''}${i.name} · ${i.qty} ${t.onHand}`
-                      return { id: i.id, label: expired ? `${base} · ${ar ? 'منتهي الصلاحية' : 'Expired'}` : base, disabled: expired }
-                    })}
-                  />
+                  {(
+                    <SearchSelect
+                      ar={ar}
+                      value={existingId}
+                      onChange={setExistingId}
+                      placeholder={t.noItemsHere}
+                      options={items.map((i) => {
+                        const expired = isExpired(i, today)
+                        const base = `${i.code ? `${i.code} · ` : ''}${i.name} · ${i.qty} ${t.onHand}`
+                        return { id: i.id, label: expired ? `${base} · ${ar ? 'منتهي الصلاحية' : 'Expired'}` : base, disabled: expired }
+                      })}
+                    />
+                  )}
                 </div>
+                )}
+                {edit && photosBlock}
                 {destBlock}
                 {qtyField}
               </>
@@ -416,7 +476,7 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
                 </div>
                 <div style={{ flex: 1 }}>
                   <Label>{t.lotExpiry}</Label>
-                  <input type="date" min={today} value={lotExpiry} onChange={(e) => setLotExpiry(e.target.value)} className="rp-input" style={{ ...inputBase, border: `1px solid ${lotExpiryValid ? '#E2E9EE' : '#E0A6A6'}` }} />
+                  <input type="date" min={edit?.lotExpiry && edit.lotExpiry < today ? edit.lotExpiry : today} value={lotExpiry} onChange={(e) => setLotExpiry(e.target.value)} className="rp-input" style={{ ...inputBase, border: `1px solid ${lotExpiryValid ? '#E2E9EE' : '#E0A6A6'}` }} />
                 </div>
               </div>
             )}
@@ -424,8 +484,8 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
             {error && <p style={{ color: '#C23B3B', fontSize: 12.5, fontWeight: 600, margin: 0 }}>{error}</p>}
 
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 4 }}>
-              <button onClick={p.closeRequestModal} style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#1c3a4a', fontWeight: 600, fontSize: 14, padding: '11px 20px', borderRadius: 10, cursor: 'pointer' }}>{t.cancel}</button>
-              <button onClick={submit} disabled={invalid || busy} style={{ border: 'none', background: invalid || busy ? '#cfdbe2' : accent, color: invalid || busy ? '#8aa0ad' : '#042331', fontWeight: 700, fontSize: 14, padding: '11px 24px', borderRadius: 10, cursor: invalid || busy ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8 }}>{busy && <Spinner />}{t.submitRequest}</button>
+              <button onClick={close} style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#1c3a4a', fontWeight: 600, fontSize: 14, padding: '11px 20px', borderRadius: 10, cursor: 'pointer' }}>{t.cancel}</button>
+              <button onClick={submit} disabled={invalid || busy} style={{ border: 'none', background: invalid || busy ? '#cfdbe2' : accent, color: invalid || busy ? '#8aa0ad' : '#042331', fontWeight: 700, fontSize: 14, padding: '11px 24px', borderRadius: 10, cursor: invalid || busy ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8 }}>{busy && <Spinner />}{edit ? t.saveChanges : t.submitRequest}</button>
             </div>
           </div>
         )}

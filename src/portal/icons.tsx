@@ -227,3 +227,15 @@ export const IconReports = ({ size = 19, stroke = 'currentColor' }: IconProps) =
     <path d="M14 4v5h5M8 13v4M12 11v6M16 14v3" />
   </svg>
 )
+export const IconPrinter = ({ size = 16, stroke = 'currentColor' }: IconProps) => (
+  <svg {...base(size, stroke, 2)}>
+    <path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+    <rect x="6" y="14" width="12" height="7" rx="1" />
+  </svg>
+)
+export const IconCamera = ({ size = 16, stroke = 'currentColor' }: IconProps) => (
+  <svg {...base(size, stroke, 2)}>
+    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+    <circle cx="12" cy="13" r="4" />
+  </svg>
+)

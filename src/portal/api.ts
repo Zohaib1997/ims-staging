@@ -266,6 +266,22 @@ export interface FlowRowData {
   statusValue: string
   statusLabel: string
   date: string
+  photos: SavedPhoto[] // inbound: photos attached to the check-in
+  // inbound product details — used to pre-fill the edit form (blank when not returned)
+  itemId: string
+  categoryId: string
+  category: string
+  color: string
+  serial: string
+  lotNumber: string
+  lotExpiry: string
+  shelfId: string
+  portableId: string
+}
+// a photo already stored on the backend — `ref` identifies it for removal (its id, else its URL)
+export interface SavedPhoto {
+  ref: string
+  src: string
 }
 export interface FlowListPage {
   counts: { total: number; pending: number; approved: number; fulfilled: number; rejected: number }
@@ -514,15 +530,23 @@ export function createInbound(token: string, body: InboundCreateBody): Promise<A
 }
 
 // ---- inbound update (edit a check-in before it's fulfilled) ----------------
-export interface InboundUpdateBody {
-  request_id: number
-  quantity: number
-  storage_type: 'warehouse' | 'portable'
-  shelf_id?: number
-  portable_storage_id?: number
-}
+// same fields as create, plus which request to change. `photos` carries only newly added ones;
+// `removed_photos` lists saved photos to delete (photo id, or its URL when no id is known).
+export type InboundUpdateBody = InboundCreateBody & { request_id: number; removed_photos?: (number | string)[] }
+// photo ids go out as numbers, URLs as-is
+export const photoRefsOut = (refs: string[]) => refs.map((r) => (/^\d+$/.test(r) ? Number(r) : r))
 export function updateInbound(token: string, body: InboundUpdateBody): Promise<ApiResult<unknown>> {
   return post('/inventory/inbound/update', body, token)
+}
+
+// attach photos to a check-in (e.g. the item with its barcode label stuck on) — data URLs.
+// There's no dedicated endpoint: the update endpoint accepts `photos` on its own.
+export function uploadInboundPhotos(token: string, requestId: number, photos: string[], removed: string[] = []): Promise<ApiResult<unknown>> {
+  return post(
+    '/inventory/inbound/update',
+    { request_id: requestId, ...(photos.length ? { photos } : {}), ...(removed.length ? { removed_photos: photoRefsOut(removed) } : {}) },
+    token,
+  )
 }
 
 // ---- outbound create (check-out) -------------------------------------------
@@ -716,9 +740,25 @@ export function normalizeFlowList(data: unknown): FlowListPage | null {
       statusValue: str(so.value) || str(r.status),
       statusLabel: str(so.label) || str(so.value) || str(r.status),
       date: str(pick(r, ['date', 'created', 'createdAt'])),
+      photos: (Array.isArray(r.photos) ? r.photos : Array.isArray(r.images) ? r.images : [])
+        .map((el) => {
+          const src = photoSrc(el)
+          const id = el && typeof el === 'object' ? idOf((el as Record<string, unknown>).id) : ''
+          return { ref: id || src, src }
+        })
+        .filter((ph) => ph.src),
+      itemId: idOf(pick(r, ['item_id', 'product_id', 'item', 'product'])),
+      categoryId: idOf(pick(r, ['product_category_id', 'category_id'])) || idOf(pick(r, ['category', 'product_category'])),
+      category: str(pick(r, ['category', 'product_category', 'category_name'])),
+      color: str(pick(r, ['color', 'colour'])),
+      serial: str(pick(r, ['serial_number', 'serial'])),
+      lotNumber: str(pick(r, ['lot_number', 'lot_name', 'lot'])),
+      lotExpiry: str(pick(r, ['lot_expiry', 'expiry_date', 'expiry'])).slice(0, 10),
+      shelfId: idOf(pick(r, ['shelf_id', 'to_shelf_id', 'location_id'])),
+      portableId: idOf(pick(r, ['portable_storage_id', 'portable_id'])),
     }
   })
-  const counts = (d.counts && typeof d.counts === 'object' ? d.counts : {}) as Record<string, unknown>
+  const counts =(d.counts && typeof d.counts === 'object' ? d.counts : {}) as Record<string, unknown>
   const pg = (d.pagination && typeof d.pagination === 'object' ? d.pagination : d) as Record<string, unknown>
   const pageSize = Number(pick(pg, ['page_size', 'pageSize', 'limit']) ?? rows.length) || rows.length || 20
   const total = Number(pick(pg, ['total', 'total_count', 'count']) ?? rows.length) || rows.length
@@ -811,6 +851,12 @@ function str(v: unknown): string {
     return str(o.name ?? o.label ?? o.display_name ?? o.value ?? '')
   }
   return String(v)
+}
+// an id from a bare number/string or from an {id, name} object
+function idOf(v: unknown): string {
+  if (v == null || v === false) return ''
+  if (typeof v === 'object') return idOf((v as Record<string, unknown>).id)
+  return typeof v === 'number' || /^\d+$/.test(String(v)) ? String(v) : ''
 }
 function pick(o: Record<string, unknown>, keys: string[]): unknown {
   for (const k of keys) if (o[k] != null && o[k] !== false) return o[k]

@@ -156,20 +156,19 @@ export default function OutboundCreateForm() {
 
   // warehouse pulls only offer lots on the chosen shelf (when the backend reports lot shelves)
   const shelfLots = isWarehouse && lots.some((l) => l.shelfId) ? lots.filter((l) => l.shelfId === shelfId) : lots
-  useEffect(() => {
-    if (!shelfLots.some((l) => l.id === lotId)) setLotId(shelfLots[0]?.id ?? '')
-  }, [shelfLots, lotId])
+  // the picked lot, or the shelf's first lot when the pick isn't on this shelf
+  const lotIdOnShelf = shelfLots.some((l) => l.id === lotId) ? lotId : shelfLots[0]?.id ?? ''
 
   const num = (v: string) => Math.max(0, parseInt(v, 10) || 0)
   const qtyN = num(qty)
-  const selectedLot = shelfLots.find((l) => l.id === lotId)
+  const selectedLot = shelfLots.find((l) => l.id === lotIdOnShelf)
   // cap by the chosen shelf's stock (warehouse) or the item's on-hand (portable), and the lot
   const locCap = isWarehouse ? selectedShelf?.qty ?? selected?.qty : selected?.qty
   const lotCap = trackExpiry ? selectedLot?.qty : undefined
   const caps = [locCap, lotCap].filter((n): n is number => typeof n === 'number')
   const maxQty = caps.length ? Math.min(...caps) : 0
   const over = !!selected && qtyN > maxQty
-  const invalid = !itemId || qtyN < 1 || over || (trackExpiry && !lotId) || (isWarehouse && whStock.length > 0 && !shelfId)
+  const invalid = !itemId || qtyN < 1 || over || (trackExpiry && !lotIdOnShelf) || (isWarehouse && whStock.length > 0 && !shelfId)
 
   // check-out of an expired item is allowed, but needs confirmation. For tracked
   // items the chosen lot's expiry drives it; otherwise the item's nearest expiry.
@@ -188,7 +187,7 @@ export default function OutboundCreateForm() {
       quantity: num(qty),
       // warehouse pulls from the chosen shelf; portable is inferred from the item's unit
       ...(isWarehouse && shelfId ? { shelf_id: Number(shelfId) } : {}),
-      ...(trackExpiry ? { lot_id: Number(lotId) } : {}),
+      ...(trackExpiry ? { lot_id: Number(lotIdOnShelf) } : {}),
     }
     const res = await createOutbound(token, body)
     setBusy(false)
@@ -297,7 +296,7 @@ export default function OutboundCreateForm() {
                 <Label hint={ar ? 'أي دفعة تُسحب' : 'which batch to pull'}>{t.colLot}</Label>
                 <SearchSelect
                   ar={ar}
-                  value={lotId}
+                  value={lotIdOnShelf}
                   onChange={setLotId}
                   placeholder="…"
                   options={shelfLots.map((l) => ({ id: l.id, label: `${l.code || l.id} · ${l.qty} · ${fmt(l.expiry)}` }))}
