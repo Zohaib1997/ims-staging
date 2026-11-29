@@ -3,8 +3,8 @@
 // BASE_URL comes from VITE_API_BASE_URL; when empty the app uses the demo flow.
 // All requests use relative paths so they stay same-origin in the browser:
 //   - dev:  Vite's `server.proxy` forwards `/inventory/*` to the Odoo backend.
-//   - prod: Vercel's rewrites (see vercel.json) forward `/inventory/*` to the
-//           Odoo backend.
+//   - prod: vercel.json routes `/inventory/*` to api/proxy.js, which forwards to
+//           the Odoo backend set in VITE_API_BASE_URL for that Vercel environment.
 // This avoids CORS entirely (Odoo doesn't send CORS headers) and preserves the
 // session cookie which would otherwise be dropped on a cross-origin response.
 // ============================================================================

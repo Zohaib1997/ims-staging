@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/inventory/:path*",
-      "destination": "https://wheekeep.odoo.com/inventory/:path*"
+      "destination": "/api/proxy?__path=:path*"
     }
   ]
 }
