@@ -67,6 +67,9 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
   const [loading, setLoading] = useState(liveFlow)
   const [apiPage, setApiPage] = useState(1)
   const [q, setQ] = useState('')
+  // a failed load shows an error + Retry (never demo data); retryNonce re-runs the fetch
+  const [loadError, setLoadError] = useState('')
+  const [retryNonce, setRetryNonce] = useState(0)
   // consume the dashboard's one-shot status preset (e.g. "pending" from the Pending-requests card)
   const [st, setSt] = useState(() => state.flowStatusPreset ?? 'all')
   useEffect(() => {
@@ -83,15 +86,23 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
       if (cancelled) return
       const norm = res.ok ? normalizeFlowList(res.data) : null
       if (norm) setRemote(norm)
+      setLoadError(norm ? '' : res.error || (ar ? 'تعذّر تحميل البيانات' : 'Could not load data'))
       setLoading(false)
     }, 250)
     return () => {
       cancelled = true
       clearTimeout(id)
     }
-  }, [liveFlow, flowKey, token, apiPage, q, st, state.dataNonce])
+    // ar only shapes the fallback error text
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveFlow, flowKey, token, apiPage, q, st, state.dataNonce, retryNonce])
 
   const using = liveFlow && remote !== null
+  const retry = () => {
+    setLoading(true)
+    setLoadError('')
+    setRetryNonce((n) => n + 1)
+  }
 
   // tracks the specific in-flight action as "<numId>:<kind>" so only the clicked button spins
   const [actingId, setActingId] = useState<string | null>(null)
@@ -401,6 +412,15 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
               <span />
             </div>
           ))
+        ) : liveFlow && loadError && !using ? (
+          // the backend didn't answer (e.g. the server is waking up) — say so, offer a retry
+          <div style={{ padding: 48, textAlign: 'center' }}>
+            <div style={{ fontSize: 14, fontWeight: 600, color: '#1c3a4a', marginBottom: 6 }}>{ar ? 'تعذّر تحميل البيانات' : "Couldn't load data"}</div>
+            <div style={{ fontSize: 12.5, color: '#93a6b1', marginBottom: 16 }}>{loadError}</div>
+            <button onClick={retry} style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 13, padding: '9px 18px', borderRadius: 9, cursor: 'pointer' }}>
+              {ar ? 'إعادة المحاولة' : 'Retry'}
+            </button>
+          </div>
         ) : rows.length === 0 ? (
           <div style={{ padding: 56, textAlign: 'center', color: '#9aabb6' }}>{t.noRequests}</div>
         ) : (
@@ -432,7 +452,9 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
                   {row.statusLabel}
                 </span>
               </span>
-              <span style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              {/* inbound: start actions right after the status, so a fulfilled row's lone print
+                  icon sits beside its status instead of across a wide gap at the far edge */}
+              <span style={{ display: 'flex', gap: 8, justifyContent: isInbound ? 'flex-start' : 'flex-end' }}>
                 {row.live
                   ? (
                       <>

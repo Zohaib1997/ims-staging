@@ -175,9 +175,13 @@ export default function Login() {
                   data-otp={i}
                   value={value}
                   inputMode="numeric"
-                  maxLength={1}
+                  autoComplete={i === 0 ? 'one-time-code' : 'off'}
                   className="rp-input"
                   onChange={(e) => p.setOtpDigit(i, e.target.value)}
+                  onPaste={(e) => {
+                    e.preventDefault()
+                    p.pasteOtp(i, e.clipboardData.getData('text'))
+                  }}
                   onKeyDown={(e) => p.otpKeyDown(i, e)}
                   style={{
                     width: 50, height: 60,

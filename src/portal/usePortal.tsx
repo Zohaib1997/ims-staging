@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ACCENT,
   ACCENT_DARK,
@@ -54,6 +54,7 @@ export interface PortalState {
     company?: string
     companyId?: number
     companies?: { id: number; name: string }[] // all companies the user can switch between
+    expiresAt?: string // backend session expiry — a saved session past this isn't restored
   } | null
   otpDigits: string[]
   otpCode: string
@@ -136,7 +137,52 @@ export const FLOW_BY_TYPE: Record<RequestType, FlowKey> = {
 
 const FNB = 'Food & Beverages'
 
+// ---- signed-in session survives a page refresh ------------------------------
+const AUTH_KEY = 'wk-ims-auth'
+type SavedAuth = Pick<PortalState, 'session' | 'role' | 'screen' | 'selectedItemId' | 'itemRemote' | 'lang'>
+
+function loadAuth(): SavedAuth | null {
+  if (!API_ENABLED) return null
+  try {
+    const saved = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null') as SavedAuth | null
+    if (!saved?.session?.token) return null
+    // backend sends e.g. "2026-12-17T11:50:46" (UTC, no zone) — drop the session once it's past
+    const exp = saved.session.expiresAt
+    if (exp && new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(exp) ? exp : `${exp}Z`).getTime() <= Date.now()) {
+      localStorage.removeItem(AUTH_KEY)
+      return null
+    }
+    return saved
+  } catch {
+    return null
+  }
+}
+function saveAuth(a: SavedAuth | null) {
+  try {
+    if (a?.session) localStorage.setItem(AUTH_KEY, JSON.stringify(a))
+    else localStorage.removeItem(AUTH_KEY)
+  } catch {
+    // storage blocked (private mode etc.) — the app still works, just without restore
+  }
+}
+
 function initialState(defaultLang: Lang): PortalState {
+  const base = freshState(defaultLang)
+  const saved = loadAuth()
+  if (!saved) return base
+  setActiveCompany(saved.session?.companyId ?? null) // API calls are scoped to the restored company
+  return {
+    ...base,
+    session: saved.session,
+    role: saved.role,
+    lang: saved.lang || base.lang,
+    screen: !saved.screen || saved.screen === 'login' ? 'dashboard' : saved.screen,
+    selectedItemId: saved.selectedItemId,
+    itemRemote: saved.itemRemote,
+  }
+}
+
+function freshState(defaultLang: Lang): PortalState {
   return {
     screen: 'login',
     // with a real backend the role is derived from the user's account at verify time,
@@ -210,11 +256,13 @@ function initialState(defaultLang: Lang): PortalState {
     toast: null,
     counter: 1054,
     dataNonce: 0,
-    items: SEED_ITEMS,
-    requests: SEED_REQUESTS,
-    audit: SEED_AUDIT,
-    notifs: SEED_NOTIFS,
-    users: SEED_USERS,
+    // the sample dataset is for demo mode only — with a real backend it must never show
+    // (not even when a request fails), so live mode starts empty
+    items: API_ENABLED ? [] : SEED_ITEMS,
+    requests: API_ENABLED ? [] : SEED_REQUESTS,
+    audit: API_ENABLED ? [] : SEED_AUDIT,
+    notifs: API_ENABLED ? [] : SEED_NOTIFS,
+    users: API_ENABLED ? [] : SEED_USERS,
   }
 }
 
@@ -255,9 +303,19 @@ export function usePortalState(defaultLang: Lang = 'en') {
 
   const ar = state.lang === 'ar'
 
+  // keep the signed-in session + current page in storage so a refresh lands back here
+  useEffect(() => {
+    saveAuth(
+      state.session && state.screen !== 'login'
+        ? { session: state.session, role: state.role, screen: state.screen, selectedItemId: state.selectedItemId, itemRemote: state.itemRemote, lang: state.lang }
+        : null,
+    )
+  }, [state.session, state.role, state.screen, state.selectedItemId, state.itemRemote, state.lang])
+
   // ---- locations: base + user-created -------------------------------------
-  const locs = useMemo(() => ({ ...BASE_LOCS, ...state.extraLocs }), [state.extraLocs])
-  const sites = useMemo(() => [...BASE_SITES, ...state.extraSites], [state.extraSites])
+  // demo locations only in demo mode (live mode reads them from the backend)
+  const locs = useMemo(() => ({ ...(API_ENABLED ? {} : BASE_LOCS), ...state.extraLocs }), [state.extraLocs])
+  const sites = useMemo(() => [...(API_ENABLED ? [] : BASE_SITES), ...state.extraSites], [state.extraSites])
 
   const isPortable = useCallback((locId?: string | null) => !!(locId && PORTABLE[locId]), [])
 
@@ -364,9 +422,30 @@ export function usePortalState(defaultLang: Lang = 'en') {
     focusSel('input[data-otp="0"]')
   }, [ar, patch, startOtpTimer, state.loginEmail, toast])
 
+  // fill the boxes from a pasted / autofilled code — a full 6-digit code always starts at box 1
+  const pasteOtp = useCallback(
+    (idx: number, text: string) => {
+      const digits = (text || '').replace(/[^0-9]/g, '')
+      if (!digits) return
+      const start = digits.length >= 6 ? 0 : idx
+      const chunk = digits.slice(0, 6 - start).split('')
+      patch((s) => {
+        const arr = s.otpDigits.slice()
+        chunk.forEach((d, i) => (arr[start + i] = d))
+        return { otpDigits: arr, otpError: false }
+      })
+      const next = Math.min(start + chunk.length, 5)
+      document.querySelector<HTMLInputElement>(`input[data-otp="${next}"]`)?.focus()
+    },
+    [patch],
+  )
+
   const setOtpDigit = useCallback(
     (idx: number, val: string) => {
-      const d = (val || '').replace(/[^0-9]/g, '').slice(-1)
+      const all = (val || '').replace(/[^0-9]/g, '')
+      // the browser / phone filled the whole code into one box (one-time-code autofill)
+      if (all.length >= 6) return pasteOtp(idx, all)
+      const d = all.slice(-1)
       patch((s) => {
         const arr = s.otpDigits.slice()
         arr[idx] = d
@@ -374,7 +453,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
       })
       if (d && idx < 5) document.querySelector<HTMLInputElement>(`input[data-otp="${idx + 1}"]`)?.focus()
     },
-    [patch],
+    [patch, pasteOtp],
   )
 
   const otpKeyDown = useCallback(
@@ -403,7 +482,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
       const companies = d?.companies ?? []
       // more than one company → let the user pick before entering the app
       if (d && companies.length > 1) {
-        const session = { token: d.session_token, name: d.name, email: d.email, position: d.position_label || d.position, companies }
+        const session = { token: d.session_token, name: d.name, email: d.email, position: d.position_label || d.position, companies, expiresAt: d.expires_at }
         patch({ pendingLogin: { role, session, companies }, loginStep: 'company', authLoading: false, loginError: '' })
         return
       }
@@ -412,7 +491,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
       const companyId = only?.id ?? d?.company_id
       setActiveCompany(companyId ?? null)
       const session = d
-        ? { token: d.session_token, name: d.name, email: d.email, position: d.position_label || d.position, company: only?.name ?? d.company_name, companyId, companies }
+        ? { token: d.session_token, name: d.name, email: d.email, position: d.position_label || d.position, company: only?.name ?? d.company_name, companyId, companies, expiresAt: d.expires_at }
         : null
       patch({ role, session, screen: 'dashboard', loginStep: 'email', pendingRole: null, authLoading: false, loginError: '' })
       return
@@ -1106,7 +1185,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
     ROLES,
     locs,
     sites,
-    portable: PORTABLE,
+    portable: API_ENABLED ? {} : PORTABLE,
     isPortable,
     mobile: viewport.mobile,
     phone: viewport.phone,
@@ -1117,7 +1196,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
     ...helpers,
     // actions
     now, toast, go, toggleLang, enter, setLoginEmail, submitEmail, resendOtp, setOtpDigit,
-    otpKeyDown, verifyOtp, selectCompany, switchCompany, backToRole, backToEmail, logout, setRole, openItem, itemsAt,
+    otpKeyDown, pasteOtp, verifyOtp, selectCompany, switchCompany, backToRole, backToEmail, logout, setRole, openItem, itemsAt,
     addImages, removeImage, openFlowRequest, closeRequestModal, submitRequest,
     approveReq, rejectReq, fulfilReq, toggleNotif, toggleRoleMenu, markAllRead,
     startAdd, cancelAdd, setAddVal, setAddType, commitAdd,
