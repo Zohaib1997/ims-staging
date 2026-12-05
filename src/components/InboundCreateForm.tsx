@@ -65,6 +65,7 @@ export interface InboundEdit {
   lotExpiry: string
   shelfId: string
   portableId: string
+  locationDetails: string
   photos: SavedPhoto[] // already uploaded — shown (removable), not re-sent
 }
 
@@ -97,6 +98,7 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const [existingId, setExistingId] = useState('')
   const [lotNumber, setLotNumber] = useState(edit?.lotNumber ?? '')
   const [lotExpiry, setLotExpiry] = useState(edit?.lotExpiry ?? '')
+  const [locationDetails, setLocationDetails] = useState(edit?.locationDetails ?? '')
   const [removedPhotos, setRemovedPhotos] = useState<string[]>([]) // saved photos marked for deletion
   const savedPhotos = (edit?.photos ?? []).filter((ph) => !removedPhotos.includes(ph.ref))
   const [busy, setBusy] = useState(false)
@@ -244,7 +246,11 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
       storageType === 'warehouse'
         ? { storage_type: 'warehouse' as const, shelf_id: Number(destId) }
         : { storage_type: 'portable' as const, portable_storage_id: Number(destId) }
-    const lot = trackExpiry ? { lot_number: lotNumberOrAuto(), lot_expiry: lotExpiry } : {}
+    // lot (expiry-tracked products) + the free-text location note — sent with either body
+    const extras = {
+      ...(trackExpiry ? { lot_number: lotNumberOrAuto(), lot_expiry: lotExpiry } : {}),
+      ...(edit || locationDetails.trim() ? { location_details: locationDetails.trim() } : {}),
+    }
     const body =
       mode === 'new'
         ? {
@@ -255,12 +261,12 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
             ...(serial.trim() && !edit ? { serial_number: serial.trim() } : {}),
             ...(color.trim() ? { color: color.trim() } : {}),
             ...(photos.length && !edit ? { photos } : {}),
-            ...lot,
+            ...extras,
           }
         : edit
           ? // editing: the item itself can't change (backend rule) — only its name, stock details and photos
-            { product_name: productName.trim(), quantity, ...dest, ...lot }
-          : { item_id: Number(existingId), quantity, ...dest, ...lot }
+            { product_name: productName.trim(), quantity, ...dest, ...extras }
+          : { item_id: Number(existingId), quantity, ...dest, ...extras }
     if (edit) {
       // 1) the check-in's details
       let res = await updateInbound(token, { ...body, request_id: edit.requestId })
@@ -426,9 +432,9 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
                     )}
                   </div>
                 </div>
+                {qtyField}
                 {photosBlock}
                 {destBlock}
-                {qtyField}
               </>
             ) : (
               <>
@@ -462,9 +468,9 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
                   )}
                 </div>
                 )}
+                {qtyField}
                 {edit && photosBlock}
                 {destBlock}
-                {qtyField}
               </>
             )}
 
@@ -480,6 +486,18 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
                 </div>
               </div>
             )}
+
+            <div>
+              <Label hint={t.optional}>{t.locationDetails}</Label>
+              <textarea
+                value={locationDetails}
+                onChange={(e) => setLocationDetails(e.target.value)}
+                placeholder={t.locationDetailsPlaceholder}
+                rows={3}
+                className="rp-input"
+                style={{ ...inputBase, height: 'auto', padding: '11px 13px', resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.45 }}
+              />
+            </div>
 
             {error && <p style={{ color: '#C23B3B', fontSize: 12.5, fontWeight: 600, margin: 0 }}>{error}</p>}
 

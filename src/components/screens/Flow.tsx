@@ -489,7 +489,7 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
                                       portable: row.portable, destName: row.to || row.detail, photos: row.photos,
                                       itemId: r?.itemId ?? '', categoryId: r?.categoryId ?? '', category: r?.category ?? '', color: r?.color ?? '',
                                       serial: r?.serial ?? '', lotNumber: r?.lotNumber ?? '', lotExpiry: r?.lotExpiry ?? '',
-                                      shelfId: r?.shelfId ?? '', portableId: r?.portableId ?? '',
+                                      shelfId: r?.shelfId ?? '', portableId: r?.portableId ?? '', locationDetails: r?.locationDetails ?? '',
                                     })
                                   }}
                                   disabled={rowBusy}

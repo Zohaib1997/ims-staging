@@ -277,6 +277,7 @@ export interface FlowRowData {
   lotExpiry: string
   shelfId: string
   portableId: string
+  locationDetails: string
 }
 // a photo already stored on the backend — `ref` identifies it for removal (its id, else its URL)
 export interface SavedPhoto {
@@ -524,6 +525,8 @@ export interface InboundCreateBody {
   // required when the category tracks expiry
   lot_number?: string
   lot_expiry?: string
+  // free-text note on where exactly the item is placed (e.g. "top shelf, left side")
+  location_details?: string
 }
 export function createInbound(token: string, body: InboundCreateBody): Promise<ApiResult<unknown>> {
   return post('/inventory/inbound/create', body, token)
@@ -756,6 +759,7 @@ export function normalizeFlowList(data: unknown): FlowListPage | null {
       lotExpiry: str(pick(r, ['lot_expiry', 'expiry_date', 'expiry'])).slice(0, 10),
       shelfId: idOf(pick(r, ['shelf_id', 'to_shelf_id', 'location_id'])),
       portableId: idOf(pick(r, ['portable_storage_id', 'portable_id'])),
+      locationDetails: str(pick(r, ['location_details', 'location_detail'])),
     }
   })
   const counts =(d.counts && typeof d.counts === 'object' ? d.counts : {}) as Record<string, unknown>
