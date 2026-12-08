@@ -758,7 +758,7 @@ export function normalizeFlowList(data: unknown): FlowListPage | null {
       lotNumber: str(pick(r, ['lot_number', 'lot_name', 'lot'])),
       lotExpiry: str(pick(r, ['lot_expiry', 'expiry_date', 'expiry'])).slice(0, 10),
       shelfId: idOf(pick(r, ['shelf_id', 'to_shelf_id', 'location_id'])),
-      portableId: idOf(pick(r, ['portable_storage_id', 'portable_id'])),
+      portableId: idOf(pick(r, ['portable_storage_id', 'portable_id', 'portable_unit_id', 'portable_storage', 'portable_unit'])),
       locationDetails: str(pick(r, ['location_details', 'location_detail'])),
     }
   })

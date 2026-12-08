@@ -121,26 +121,36 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
       // editing: preselect the request's category (by id, else name)
       const editCat = edit && cs.find((c) => c.id === edit.categoryId || (!!edit.category && c.name.trim().toLowerCase() === edit.category.trim().toLowerCase()))
       setCategoryId(editCat?.id ?? cs[0]?.id ?? '')
-      // editing: preselect the request's current destination (by id, else matched by name)
+      // editing: preselect the request's current destination — by id when the backend sends it,
+      // else by name, but only when exactly one shelf / unit has that name (most portable units
+      // share a name like "Large Portable Storage"). If it can't be told apart, leave it empty
+      // for the user to pick rather than showing the wrong place.
       const want = (edit?.destName || '').trim().toLowerCase()
       const has = (...names: (string | undefined)[]) => !!want && names.some((n) => (n || '').trim().toLowerCase() === want)
+      const only = <T,>(list: T[]) => (list.length === 1 ? list[0] : null)
       let site = firstSite
       let shelf = firstSite?.zones[0]?.shelves[0]?.id ?? ''
       if (edit && !edit.portable) {
-        for (const w of whs)
-          for (const z of w.zones)
-            for (const s of z.shelves)
-              if (s.id === edit.shelfId || (!edit.shelfId && has(s.name, `${z.name} · ${s.name}`))) {
-                site = w
-                shelf = s.id
-              }
+        const all = whs.flatMap((w) => w.zones.flatMap((z) => z.shelves.map((s) => ({ w, z, s }))))
+        const hit =
+          all.find((x) => !!edit.shelfId && x.s.id === edit.shelfId) ||
+          only(all.filter((x) => has(`${x.z.name} · ${x.s.name}`))) ||
+          only(all.filter((x) => has(x.s.name)))
+        site = hit?.w ?? firstSite
+        shelf = hit?.s.id ?? ''
       }
-      const unit = (edit?.portable && (loc?.portable ?? []).find((u) => u.id === edit.portableId || (!edit.portableId && has(u.name, u.tag, `${u.name} · ${u.tag}`)))) || null
+      const units = loc?.portable ?? []
+      const unit = edit?.portable
+        ? units.find((u) => !!edit.portableId && u.id === edit.portableId) ||
+          only(units.filter((u) => has(u.tag, `${u.name} · ${u.tag}`))) || // unit codes (W12138) are unique
+          only(units.filter((u) => has(u.name)))
+        : null
       setCityName(site?.city ?? '')
       setSiteId(site?.id ?? '')
       setShelfId(shelf)
-      setPortCity(unit?.city ?? pt[0]?.city ?? '')
-      setPortableId(unit?.id ?? pt[0]?.id ?? '')
+      // editing a portable check-in whose unit can't be identified: start blank, don't guess
+      setPortCity(unit?.city ?? (edit?.portable ? '' : pt[0]?.city ?? ''))
+      setPortableId(unit?.id ?? (edit?.portable ? '' : pt[0]?.id ?? ''))
       setOptsLoading(false)
     })()
     return () => {
