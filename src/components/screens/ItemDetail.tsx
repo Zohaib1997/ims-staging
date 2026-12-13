@@ -120,13 +120,21 @@ export default function ItemDetail() {
 
   const [remote, setRemote] = useState<ItemDetailData | null>(null)
   const [loading, setLoading] = useState(remoteMode)
+  const [loadError, setLoadError] = useState('')
   useEffect(() => {
     if (!remoteMode || !state.selectedItemId || !token) return
     let cancelled = false
+    setLoading(true)
+    setLoadError('')
+    setRemote(null)
     ;(async () => {
       const res = await getCatalogItem(token, state.selectedItemId as string)
       if (cancelled) return
-      setRemote(res.ok ? normalizeItem(res.data) : null)
+      const detail = res.ok ? normalizeItem(res.data) : null
+      if (!res.ok) console.error('[ItemDetail] catalog/item failed', res.status, res.error)
+      else if (!detail) console.error('[ItemDetail] catalog/item returned an unrecognised payload', res.data)
+      setRemote(detail)
+      setLoadError(res.ok ? (detail ? '' : 'Unrecognised item data') : res.error || `HTTP ${res.status}`)
       setLoading(false)
     })()
     return () => {
@@ -151,8 +159,9 @@ export default function ItemDetail() {
     ({ inbound: ar ? 'استلام' : 'Check-in', outbound: ar ? 'إخراج' : 'Check-out', transfer: ar ? 'نقل' : 'Transfer', writeoff: ar ? 'إتلاف' : 'Write-off' }[type] || type || '—')
 
   // ---- build the view from remote or demo ----
-  let view: View
-  let category: string
+  let view: View | null = null
+  let category = ''
+  const localItem = remoteMode ? undefined : state.items.find((i) => i.id === state.selectedItemId) || state.items[0]
   if (remoteMode && remote) {
     const ss = statusStyle(remote.statusValue)
     category = remote.category
@@ -194,8 +203,8 @@ export default function ItemDetail() {
         }
       }),
     }
-  } else {
-    const itm = state.items.find((i) => i.id === state.selectedItemId) || state.items[0]
+  } else if (localItem) {
+    const itm = localItem
     const st = statusOf(itm.status)
     category = itm.cat
     view = {
@@ -274,6 +283,18 @@ export default function ItemDetail() {
           {bar('30%', 15)}
           {bar('80%')}
           {bar('65%')}
+        </div>
+      </div>
+    )
+  }
+
+  if (!view) {
+    return (
+      <div style={{ maxWidth: 1120, margin: '0 auto', animation: 'rpFadeUp .25s ease' }}>
+        {backBtn}
+        <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: '36px 22px', textAlign: 'center' }}>
+          <div style={{ fontSize: 16, fontWeight: 700, color: '#1c3a4a' }}>{ar ? 'تعذر تحميل هذا العنصر' : "Couldn't load this item"}</div>
+          {loadError && <div style={{ fontSize: 13, color: '#93a6b1', marginTop: 8 }}>{loadError}</div>}
         </div>
       </div>
     )
