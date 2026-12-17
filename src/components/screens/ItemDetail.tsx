@@ -44,8 +44,75 @@ function actStatusKey(status: string): RequestStatus | null {
   return null
 }
 
+function PhotoLightbox({ photos, index, onIndex, onClose }: { photos: string[]; index: number; onIndex: (n: number) => void; onClose: () => void }) {
+  const many = photos.length > 1
+  const go = (n: number) => onIndex((n + photos.length) % photos.length)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+      else if (many && e.key === 'ArrowLeft') go(index - 1)
+      else if (many && e.key === 'ArrowRight') go(index + 1)
+    }
+    window.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevOverflow
+    }
+  })
+
+  const ctrl = { border: 'none', background: 'rgba(255,255,255,0.14)', color: '#fff', cursor: 'pointer', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center' } as const
+  const arrow = (side: 'left' | 'right', onClick: () => void, glyph: string) => (
+    <button
+      aria-label={side === 'left' ? 'Previous photo' : 'Next photo'}
+      onClick={(e) => {
+        e.stopPropagation()
+        onClick()
+      }}
+      style={{ ...ctrl, position: 'absolute', [side]: 20, top: '50%', transform: 'translateY(-50%)', width: 48, height: 48, fontSize: 26 }}
+    >
+      {glyph}
+    </button>
+  )
+
+  return (
+    <div role="dialog" aria-modal="true" onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 1100, background: 'rgba(6,20,29,0.92)', display: 'flex', flexDirection: 'column', animation: 'rpFadeUp .2s ease' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', color: '#fff', direction: 'ltr' }}>
+        <span style={{ fontSize: 13.5, fontWeight: 600, opacity: 0.85 }}>{many ? `${index + 1} / ${photos.length}` : ''}</span>
+        <button aria-label="Close" onClick={onClose} style={{ ...ctrl, width: 40, height: 40, fontSize: 22 }}>
+          ×
+        </button>
+      </div>
+      <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 84px', direction: 'ltr' }}>
+        <img
+          src={photos[index]}
+          alt=""
+          onClick={(e) => e.stopPropagation()}
+          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 8, boxShadow: '0 12px 40px rgba(0,0,0,0.45)' }}
+        />
+        {many && arrow('left', () => go(index - 1), '‹')}
+        {many && arrow('right', () => go(index + 1), '›')}
+      </div>
+      {many && (
+        <div onClick={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 9, justifyContent: 'center', padding: '16px 20px 22px', overflowX: 'auto' }}>
+          {photos.map((src, j) => (
+            <div
+              key={j}
+              onClick={() => onIndex(j)}
+              style={{ width: 56, height: 56, flexShrink: 0, borderRadius: 8, border: `2px solid ${j === index ? '#00AEEF' : 'rgba(255,255,255,0.25)'}`, backgroundImage: `url(${src})`, backgroundSize: 'cover', backgroundPosition: 'center', cursor: 'pointer', opacity: j === index ? 1 : 0.7 }}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function PhotoGallery({ photos, tileBg, tileColor }: { photos: string[]; tileBg: string; tileColor: string }) {
   const [idx, setIdx] = useState(0)
+  const [full, setFull] = useState(false)
   if (photos.length === 0) {
     return (
       <div style={{ background: tileBg, color: tileColor, borderRadius: 16, height: 280, display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #E8EEF2' }}>
@@ -57,7 +124,10 @@ function PhotoGallery({ photos, tileBg, tileColor }: { photos: string[]; tileBg:
   const go = (n: number) => setIdx((n + photos.length) % photos.length)
   const arrow = (dir: 'start' | 'end', onClick: () => void, glyph: string) => (
     <button
-      onClick={onClick}
+      onClick={(e) => {
+        e.stopPropagation()
+        onClick()
+      }}
       style={{ position: 'absolute', [dir === 'start' ? 'insetInlineStart' : 'insetInlineEnd']: 8, top: '50%', transform: 'translateY(-50%)', width: 32, height: 32, borderRadius: '50%', border: 'none', background: 'rgba(11,42,59,0.55)', color: '#fff', cursor: 'pointer', fontSize: 17, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
     >
       {glyph}
@@ -65,12 +135,28 @@ function PhotoGallery({ photos, tileBg, tileColor }: { photos: string[]; tileBg:
   )
   return (
     <div>
-      <div style={{ position: 'relative', height: 280, borderRadius: 16, border: '1px solid #E8EEF2', backgroundImage: `url(${photos[i]})`, backgroundSize: 'cover', backgroundPosition: 'center', overflow: 'hidden' }}>
+      <div
+        onClick={() => setFull(true)}
+        title="View full screen"
+        style={{ position: 'relative', height: 280, borderRadius: 16, border: '1px solid #E8EEF2', backgroundImage: `url(${photos[i]})`, backgroundSize: 'cover', backgroundPosition: 'center', overflow: 'hidden', cursor: 'zoom-in' }}
+      >
+        <button
+          aria-label="View full screen"
+          onClick={(e) => {
+            e.stopPropagation()
+            setFull(true)
+          }}
+          style={{ position: 'absolute', top: 10, insetInlineEnd: 10, width: 32, height: 32, borderRadius: 8, border: 'none', background: 'rgba(11,42,59,0.55)', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+          </svg>
+        </button>
         {photos.length > 1 && (
           <>
             {arrow('start', () => go(i - 1), '‹')}
             {arrow('end', () => go(i + 1), '›')}
-            <div style={{ position: 'absolute', bottom: 10, left: 0, right: 0, display: 'flex', justifyContent: 'center', gap: 6 }}>
+            <div onClick={(e) => e.stopPropagation()} style={{ position: 'absolute', bottom: 10, left: 0, right: 0, display: 'flex', justifyContent: 'center', gap: 6 }}>
               {photos.map((_, j) => (
                 <span key={j} onClick={() => setIdx(j)} style={{ width: 7, height: 7, borderRadius: '50%', background: j === i ? '#fff' : 'rgba(255,255,255,0.5)', cursor: 'pointer' }} />
               ))}
@@ -85,6 +171,7 @@ function PhotoGallery({ photos, tileBg, tileColor }: { photos: string[]; tileBg:
           ))}
         </div>
       )}
+      {full && <PhotoLightbox photos={photos} index={i} onIndex={setIdx} onClose={() => setFull(false)} />}
     </div>
   )
 }
@@ -118,29 +205,29 @@ export default function ItemDetail() {
   const remoteMode = state.itemRemote && apiAuth && !!token
   const backChevron = ar ? '›' : '‹'
 
-  const [remote, setRemote] = useState<ItemDetailData | null>(null)
-  const [loading, setLoading] = useState(remoteMode)
-  const [loadError, setLoadError] = useState('')
+  // the result of the last live fetch, tagged with the item it belongs to, so a
+  // stale result is never shown while a different item is loading
+  const [fetched, setFetched] = useState<{ id: string; detail: ItemDetailData | null; error: string } | null>(null)
   useEffect(() => {
-    if (!remoteMode || !state.selectedItemId || !token) return
+    const id = state.selectedItemId
+    if (!remoteMode || !id || !token) return
     let cancelled = false
-    setLoading(true)
-    setLoadError('')
-    setRemote(null)
     ;(async () => {
-      const res = await getCatalogItem(token, state.selectedItemId as string)
+      const res = await getCatalogItem(token, id)
       if (cancelled) return
       const detail = res.ok ? normalizeItem(res.data) : null
       if (!res.ok) console.error('[ItemDetail] catalog/item failed', res.status, res.error)
       else if (!detail) console.error('[ItemDetail] catalog/item returned an unrecognised payload', res.data)
-      setRemote(detail)
-      setLoadError(res.ok ? (detail ? '' : 'Unrecognised item data') : res.error || `HTTP ${res.status}`)
-      setLoading(false)
+      setFetched({ id, detail, error: res.ok ? (detail ? '' : 'Unrecognised item data') : res.error || `HTTP ${res.status}` })
     })()
     return () => {
       cancelled = true
     }
   }, [remoteMode, state.selectedItemId, token])
+  const current = fetched && fetched.id === state.selectedItemId ? fetched : null
+  const loading = remoteMode && !!state.selectedItemId && !current
+  const remote = current?.detail ?? null
+  const loadError = current?.error ?? ''
 
   const today = new Date()
   today.setHours(0, 0, 0, 0)
