@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { CATAR } from '../../portal/data'
-import { getCatalog, getCatalogItem, normalizeCatalog, normalizeItem, type CatalogPage } from '../../portal/api'
+import { getAllCatalog, getCatalog, getCatalogItem, inPortableUnit, normalizeCatalog, normalizeItem, type CatalogItem, type CatalogPage } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
 import { IconCatalog, IconChevronDown, IconPinSmall, IconSearch } from '../../portal/icons'
 import Pagination from '../Pagination'
@@ -72,8 +72,34 @@ export default function Catalog() {
     }
   }, [apiAuth, token, state.query, state.storageFilter, apiPage])
 
-  const loading = phase === 'loading'
-  const usingRemote = remote !== null
+  // ---- portable-unit scope from Locations → "View inventory" ----
+  // The backend can't filter by unit, so fetch every matching portable item, keep the
+  // unit's, and paginate that list here. Clearing the unit goes back to server paging.
+  const unitFilter = state.unitFilter.trim()
+  const unitKey = unitFilter ? `${unitFilter}|${state.query.trim()}` : ''
+  const [unitAll, setUnitAll] = useState<{ key: string; items: CatalogItem[] | null } | null>(null)
+  useEffect(() => {
+    if (!apiAuth || !token || !unitFilter) return
+    let cancelled = false
+    const key = `${unitFilter}|${state.query.trim()}`
+    const id = setTimeout(async () => {
+      const all = await getAllCatalog(token, { search: state.query.trim(), storage: 'portable' })
+      if (cancelled) return
+      setUnitAll({ key, items: all ? all.filter((it) => inPortableUnit(it.location, unitFilter)) : null })
+    }, 250)
+    return () => {
+      cancelled = true
+      clearTimeout(id)
+    }
+  }, [apiAuth, token, unitFilter, state.query])
+  const unitMode = apiAuth && !!unitFilter
+  const unitData = unitAll && unitAll.key === unitKey ? unitAll : null
+  const unitLoading = unitMode && !unitData
+  const unitItems = unitData?.items ?? []
+  const unitPaged = usePaged(unitItems, API_PAGE_SIZE, unitKey)
+
+  const loading = phase === 'loading' || unitLoading
+  const usingRemote = remote !== null || (unitMode && !!unitData?.items)
   const liveMode = apiAuth && (loading || usingRemote) // hide demo-only filters in live mode
 
   // ---- demo dataset (fallback / offline) ----
@@ -100,13 +126,8 @@ export default function Catalog() {
     color: isPort ? '#6A4BA8' : '#3A6480',
   })
 
-  // portable-unit scope from Locations → "View inventory": the backend can't search
-  // by unit reference, so narrow the fetched portable items to the unit client-side.
-  const unitFilter = state.unitFilter.trim().toLowerCase()
-  const remoteItems =
-    usingRemote && unitFilter
-      ? remote!.items.filter((it) => `${it.location} ${it.name} ${it.code} ${it.city}`.toLowerCase().includes(unitFilter))
-      : remote?.items ?? []
+  // the rows on screen: the unit's current local page, or the server's current page
+  const remoteItems = unitMode ? unitPaged.pageItems : remote?.items ?? []
 
   const rows: Row[] = usingRemote
     ? remoteItems.map((it) => ({
@@ -135,7 +156,7 @@ export default function Catalog() {
         open: () => p.openItem(i.id),
       }))
 
-  const count = usingRemote ? (unitFilter ? remoteItems.length : remote!.total) : catalog.length
+  const count = unitMode ? unitItems.length : usingRemote ? remote!.total : catalog.length
 
   // ---- per-row stock-by-location expansion (lazy-fetched, live only) ----
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
@@ -219,7 +240,7 @@ export default function Catalog() {
         </select>
         {unitFilter && (
           <button
-            onClick={() => p.patch({ unitFilter: '' })}
+            onClick={() => { p.patch({ unitFilter: '' }); setApiPage(1) }}
             style={{ display: 'inline-flex', alignItems: 'center', gap: 8, height: 42, padding: '0 12px 0 14px', border: '1px solid #cdbdf0', background: '#F5F1FC', color: '#6A4BA8', fontSize: 13, fontWeight: 600, borderRadius: 10, cursor: 'pointer' }}
           >
             {state.unitFilter}
@@ -360,7 +381,9 @@ export default function Catalog() {
         )}
         </div>
         </div>
-        {loading ? null : usingRemote ? (
+        {loading ? null : unitMode ? (
+          <Pagination page={unitPaged.page} pageCount={unitPaged.pageCount} total={unitPaged.total} start={unitPaged.start} end={unitPaged.end} onPage={unitPaged.setPage} />
+        ) : usingRemote ? (
           <Pagination
             page={Math.max(0, remote!.page - 1)}
             pageCount={remote!.totalPages}

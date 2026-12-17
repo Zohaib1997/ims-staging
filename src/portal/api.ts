@@ -339,7 +339,7 @@ export function normalizeFilters(data: unknown): CatalogFilters | null {
       ? arr
           .map((raw) => {
             const r = (raw || {}) as Record<string, unknown>
-            return { id: str(pick(r, [valKey, 'value', 'id'])), label: str(pick(r, ['name', 'label'])) || '—' }
+            return { id: str(pick(r, [valKey, 'value', 'id'])), label: displayCity(str(pick(r, ['name', 'label']))) || '—' }
           })
           .filter((o) => o.id)
       : []
@@ -436,7 +436,7 @@ export function normalizeReport(data: unknown, dateLabel = 'Date'): ReportData |
   }
   const rows: string[][] = rawRows.map((raw) => {
     const r = (raw || {}) as Record<string, unknown>
-    return columns.map((c) => (REPORT_DATE_KEYS.includes(c.key) ? fmtReportDate(r[c.key]) : str(r[c.key])))
+    return columns.map((c) => (REPORT_DATE_KEYS.includes(c.key) ? fmtReportDate(r[c.key]) : displayCity(str(r[c.key]))))
   })
   return { columns, headers: columns.map((c) => c.label), rows, count: Number(pick(d, ['count', 'total']) ?? rows.length) || rows.length }
 }
@@ -679,8 +679,8 @@ export function normalizeLocations(data: unknown): LocationsData | null {
       id: str(pick(s, ['id'])),
       name: str(pick(s, ['name', 'display_name'])) || '—',
       features: str(pick(s, ['features', 'meta'])),
-      city: str(pick(s, ['city', 'city_name'])),
-      displayName: str(pick(s, ['display_name', 'name'])),
+      city: displayCity(str(pick(s, ['city', 'city_name']))),
+      displayName: displayCity(str(pick(s, ['display_name', 'name']))),
       zoneCount: Number(pick(s, ['zone_count']) ?? zones.length) || 0,
       itemCount: Number(pick(s, ['item_count', 'count']) ?? 0) || 0,
       zones: zones.map((zr) => {
@@ -714,7 +714,7 @@ export function normalizeLocations(data: unknown): LocationsData | null {
       type: str(pick(u, ['type'])) || 'dry',
       typeLabel: str(pick(u, ['type_label', 'type'])),
       itemCount: Number(pick(u, ['item_count', 'count']) ?? 0) || 0,
-      city: str(pick(u, ['city', 'city_name'])),
+      city: displayCity(str(pick(u, ['city', 'city_name']))),
       size: str(pick(u, ['size', 'size_label'])),
     }
   })
@@ -735,9 +735,9 @@ export function normalizeFlowList(data: unknown): FlowListPage | null {
       product: str(pick(r, ['product', 'product_name', 'name'])) || '—',
       productDetail: str(pick(r, ['product_detail', 'detail'])),
       requestedBy: str(pick(r, ['requested_by', 'requester', 'created_by'])),
-      detail: str(pick(r, ['route', 'store_at', 'from_location', 'to_location', 'location'])),
-      from: str(pick(r, ['from_location', 'from_shelf', 'source_location'])),
-      to: str(pick(r, ['to_location', 'store_at', 'destination_location', 'to_shelf'])),
+      detail: displayCity(str(pick(r, ['route', 'store_at', 'from_location', 'to_location', 'location']))),
+      from: displayCity(str(pick(r, ['from_location', 'from_shelf', 'source_location']))),
+      to: displayCity(str(pick(r, ['to_location', 'store_at', 'destination_location', 'to_shelf']))),
       storage: str(pick(r, ['storage', 'storage_type'])),
       qty: Number(pick(r, ['req_qty', 'qty', 'quantity']) ?? 0) || 0,
       statusValue: str(so.value) || str(r.status),
@@ -856,6 +856,26 @@ function str(v: unknown): string {
   }
   return String(v)
 }
+// Display-only fixes for city names misspelled in the backend data (e.g. "Riyad Tuwaiq").
+// Applied when backend text is read for display. Never apply it to a value that is sent
+// back to the backend by name (the Locations city list keeps the raw name for that).
+// Whole words only, so a correct "Riyadh" is left alone.
+const CITY_FIXES: [RegExp, string][] = [[/\bRiyad\b/gi, 'Riyadh']]
+export function displayCity(text: string): string {
+  return CITY_FIXES.reduce((s, [re, to]) => s.replace(re, to), text)
+}
+
+// Does an item's location text name this portable unit? The catalog API can't filter by
+// unit, so match the unit's code (e.g. "120014", "W12281") as a whole token in the
+// location ("W12281 · Large Portable Storage") — a substring match would let "W1228"
+// or an item code containing the digits slip through.
+export function inPortableUnit(location: string, unitRef: string): boolean {
+  const ref = unitRef.trim()
+  if (!ref) return false
+  const esc = ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(^|[^A-Za-z0-9])${esc}([^A-Za-z0-9]|$)`, 'i').test(location)
+}
+
 // an id from a bare number/string or from an {id, name} object
 function idOf(v: unknown): string {
   if (v == null || v === false) return ''
@@ -874,6 +894,23 @@ export function isExpired(i: { expired?: boolean; expiry?: string }, today: stri
   return !!i.expiry && i.expiry < today
 }
 
+// Every catalog item matching `params`, fetched page by page. For client-side filters the
+// backend can't do (e.g. by portable unit), which must see the whole list, not one page.
+// Returns null when the first page fails; a later page failing returns what was gathered.
+export async function getAllCatalog(token: string, params: Omit<CatalogParams, 'page' | 'page_size'>): Promise<CatalogItem[] | null> {
+  const PAGE = 100
+  const MAX_PAGES = 50 // safety stop: 5,000 items
+  const all: CatalogItem[] = []
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const res = await getCatalog(token, { ...params, page, page_size: PAGE })
+    const norm = res.ok ? normalizeCatalog(res.data) : null
+    if (!norm) return page === 1 ? null : all
+    all.push(...norm.items)
+    if (norm.items.length === 0 || page >= norm.totalPages || all.length >= norm.total) break
+  }
+  return all
+}
+
 export function normalizeCatalog(data: unknown): CatalogPage | null {
   if (!data || typeof data !== 'object') return null
   const d = data as Record<string, unknown>
@@ -887,8 +924,8 @@ export function normalizeCatalog(data: unknown): CatalogPage | null {
       code: str(pick(r, ['reference', 'code', 'ref', 'default_code', 'id'])),
       category: str(pick(r, ['category', 'category_name', 'categ'])),
       categoryId: str((r.category && typeof r.category === 'object' ? (r.category as Record<string, unknown>).id : pick(r, ['category_id', 'categ_id']))),
-      city: str(pick(r, ['city', 'city_name'])),
-      location: str(pick(r, ['location', 'location_name', 'shelf', 'shelf_name'])),
+      city: displayCity(str(pick(r, ['city', 'city_name']))),
+      location: displayCity(str(pick(r, ['location', 'location_name', 'shelf', 'shelf_name']))),
       storage: str(pick(r, ['storage', 'storage_type'])),
       qty: Number(pick(r, ['qty_on_hand', 'qty', 'quantity', 'on_hand', 'available']) ?? 0) || 0,
       uom: str(pick(r, ['uom', 'unit', 'uom_name'])),
@@ -928,7 +965,7 @@ export function normalizeItem(data: unknown): ItemDetail | null {
   const status = (d.status || {}) as Record<string, unknown>
   const assetType = (d.asset_type || {}) as Record<string, unknown>
   const loc = (d.location || {}) as Record<string, unknown>
-  const locDisplay = str(loc.display) || [str(loc.city), str(loc.site), str(loc.zone), str(loc.shelf)].filter(Boolean).join(' · ')
+  const locDisplay = displayCity(str(loc.display) || [str(loc.city), str(loc.site), str(loc.zone), str(loc.shelf)].filter(Boolean).join(' · '))
   const photos = (Array.isArray(d.photos) ? d.photos : []).map(photoSrc).filter(Boolean)
   const lotsRaw = Array.isArray(d.lots) ? d.lots : []
   const sblRaw = Array.isArray(d.stock_by_location) ? d.stock_by_location : []
@@ -947,7 +984,7 @@ export function normalizeItem(data: unknown): ItemDetail | null {
     assetType: str(assetType.label) || str(assetType.value),
     storage: str(d.storage),
     location: locDisplay,
-    city: str(loc.city),
+    city: displayCity(str(loc.city)),
     custodian: str(d.custodian),
     lastMovement: str(d.last_movement),
     shelfId: str(pick(loc, ['shelf_id', 'shelfId'])),
@@ -960,8 +997,8 @@ export function normalizeItem(data: unknown): ItemDetail | null {
         shelf: str(pick(r, ['shelf', 'location', 'name', 'display'])),
         zone: str(pick(r, ['zone', 'zone_name'])),
         site: str(pick(r, ['site', 'site_name'])),
-        city: str(pick(r, ['city', 'city_name'])),
-        full: str(pick(r, ['shelf_complete_name', 'complete_name', 'display'])),
+        city: displayCity(str(pick(r, ['city', 'city_name']))),
+        full: displayCity(str(pick(r, ['shelf_complete_name', 'complete_name', 'display']))),
         qty: Number(pick(r, ['quantity', 'qty', 'qty_on_hand']) ?? 0) || 0,
       }
     }),

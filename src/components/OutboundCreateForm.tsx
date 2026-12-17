@@ -1,15 +1,16 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import {
   createOutbound,
-  getCatalog,
+  getAllCatalog,
   getCatalogItem,
   getLocations,
+  inPortableUnit,
   isExpired,
-  normalizeCatalog,
   normalizeItem,
   normalizeLocations,
   type CatalogItem,
   type ItemLot,
+  type LocPortable,
 } from '../portal/api'
 import { usePortal } from '../portal/usePortal'
 import SearchSelect from './SearchSelect'
@@ -21,6 +22,11 @@ type StockLoc = { shelfId: string; shelf: string; zone: string; site: string; ci
 const inputBase: CSSProperties = {
   width: '100%', height: 44, border: '1px solid #E2E9EE', borderRadius: 10, padding: '0 13px',
   fontSize: 13.5, color: '#112A38', background: '#F8FAFB', outline: 'none',
+}
+
+// does a catalog item sit in this portable unit? (matched by the unit's code)
+function inUnit(item: CatalogItem, unit: LocPortable | undefined): boolean {
+  return !!unit && inPortableUnit(item.location, unit.tag || unit.name)
 }
 
 function Label({ children, hint }: { children: React.ReactNode; hint?: string }) {
@@ -50,26 +56,27 @@ export default function OutboundCreateForm() {
   const [outCity, setOutCity] = useState('')
   const [outSite, setOutSite] = useState('')
   const [shelfId, setShelfId] = useState('') // chosen source shelf (warehouse)
-  const [portCity, setPortCity] = useState('') // portable: the unit's city (display only)
-  const [portCityByRef, setPortCityByRef] = useState<Record<string, string>>({}) // unit reference → city
+  // portable source: city → unit, picked before the item
+  const [units, setUnits] = useState<LocPortable[]>([])
+  const [unitsLoading, setUnitsLoading] = useState(true)
+  const [portCity, setPortCity] = useState('')
+  const [unitId, setUnitId] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [confirmExpiry, setConfirmExpiry] = useState(false) // expired-item check-out confirmation
 
-  // portable units carry their city in the locations payload (the item detail doesn't),
-  // so map reference → city once to label the portable source.
+  // portable units (with their city), once — the portable flow starts from these
   useEffect(() => {
     let cancelled = false
     ;(async () => {
       const res = await getLocations(token)
       if (cancelled) return
-      const loc = res.ok ? normalizeLocations(res.data) : null
-      const map: Record<string, string> = {}
-      for (const u of loc?.portable ?? []) {
-        if (u.tag) map[u.tag] = u.city
-        if (u.name) map[u.name] = u.city
-      }
-      setPortCityByRef(map)
+      const list = (res.ok ? normalizeLocations(res.data)?.portable : null) ?? []
+      setUnits(list)
+      const first = list.find((u) => u.city) ?? list[0]
+      setPortCity(first?.city ?? '')
+      setUnitId(first?.id ?? '')
+      setUnitsLoading(false)
     })()
     return () => {
       cancelled = true
@@ -80,10 +87,11 @@ export default function OutboundCreateForm() {
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      const res = await getCatalog(token, { page: 1, page_size: 100, search: '', storage: storageType })
+      // all pages: the portable flow filters by unit client-side, so it needs the whole list
+      const all = await getAllCatalog(token, { search: '', storage: storageType })
       if (cancelled) return
       // only items with stock can be checked out — hide out-of-stock entirely
-      const list = ((res.ok && normalizeCatalog(res.data)?.items) || []).filter((i) => i.qty > 0)
+      const list = (all || []).filter((i) => i.qty > 0)
       setItems(list)
       setItemId(list[0]?.id ?? '')
       setOptsLoading(false)
@@ -93,24 +101,35 @@ export default function OutboundCreateForm() {
     }
   }, [token, storageType])
 
-  const selected = items.find((i) => i.id === itemId)
+  // ---- portable source cascade: city → unit, then only that unit's items ----
+  const portCities = [...new Set(units.map((u) => u.city).filter(Boolean))]
+  const unitsInCity = units.filter((u) => (u.city || '') === portCity)
+  const selectedUnit = units.find((u) => u.id === unitId)
+  const pickPortCity = (city: string) => {
+    setPortCity(city)
+    setUnitId(units.find((u) => u.city === city)?.id ?? '')
+  }
+  const itemOptions = isWarehouse ? items : items.filter((i) => inUnit(i, selectedUnit))
+  // the picked item, or the list's first when the pick isn't in it (e.g. after changing unit)
+  const activeItemId = itemOptions.some((i) => i.id === itemId) ? itemId : itemOptions[0]?.id ?? ''
+
+  const selected = itemOptions.find((i) => i.id === activeItemId)
   const trackExpiry = !!selected?.trackExpiry
 
   // load the item's detail (lots + where it's stocked) whenever the item changes
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      if (!itemId) {
+      if (!activeItemId) {
         setLots([])
         setLotId('')
         setStock([])
         setShelfId('')
         setOutCity('')
         setOutSite('')
-        setPortCity('')
         return
       }
-      const res = await getCatalogItem(token, itemId)
+      const res = await getCatalogItem(token, activeItemId)
       if (cancelled) return
       const detail = res.ok ? normalizeItem(res.data) : null
       const ls = (detail?.lots || []).filter((l) => l.qty > 0)
@@ -125,14 +144,11 @@ export default function OutboundCreateForm() {
       setOutCity(firstWh?.city ?? '')
       setOutSite(firstWh?.site ?? '')
       setShelfId(firstWh?.shelfId ?? '')
-      // portable city comes from the unit's reference (item detail leaves it blank)
-      const ref = detail?.portableUnit || ''
-      setPortCity(portCityByRef[ref] || detail?.city || st.find((s) => !s.shelfId)?.city || '')
     })()
     return () => {
       cancelled = true
     }
-  }, [itemId, token, portCityByRef])
+  }, [activeItemId, token])
 
   // ---- warehouse source cascade: city → site → zone · shelf (from the item's stock) ----
   const whStock = stock.filter((s) => s.shelfId)
@@ -168,7 +184,7 @@ export default function OutboundCreateForm() {
   const caps = [locCap, lotCap].filter((n): n is number => typeof n === 'number')
   const maxQty = caps.length ? Math.min(...caps) : 0
   const over = !!selected && qtyN > maxQty
-  const invalid = !itemId || qtyN < 1 || over || (trackExpiry && !lotIdOnShelf) || (isWarehouse && whStock.length > 0 && !shelfId)
+  const invalid = !activeItemId || (!isWarehouse && !unitId) || qtyN < 1 || over || (trackExpiry && !lotIdOnShelf) || (isWarehouse && whStock.length > 0 && !shelfId)
 
   // check-out of an expired item is allowed, but needs confirmation. For tracked
   // items the chosen lot's expiry drives it; otherwise the item's nearest expiry.
@@ -183,7 +199,7 @@ export default function OutboundCreateForm() {
     setBusy(true)
     setError('')
     const body = {
-      item_id: Number(itemId),
+      item_id: Number(activeItemId),
       quantity: num(qty),
       // warehouse pulls from the chosen shelf; portable is inferred from the item's unit
       ...(isWarehouse && shelfId ? { shelf_id: Number(shelfId) } : {}),
@@ -225,7 +241,7 @@ export default function OutboundCreateForm() {
         </div>
         <p style={{ fontSize: 13.5, color: '#7e93a0', margin: '0 0 20px' }}>{t.outboundSub}</p>
 
-        {optsLoading ? (
+        {optsLoading || unitsLoading ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             {Array.from({ length: 3 }).map((_, i) => (
               <span key={i} className="rp-skel" style={{ height: 44, borderRadius: 10 }} />
@@ -250,18 +266,38 @@ export default function OutboundCreateForm() {
                 })}
               </div>
             </div>
+            {/* portable: where it's pulled from comes first — city, then the unit in it */}
+            {!isWarehouse && (
+              <>
+                <div>
+                  <Label hint={ar ? 'من أين يُسحب' : 'pull from'}>{t.city}</Label>
+                  <SearchSelect ar={ar} value={portCity} onChange={pickPortCity} placeholder={units.length === 0 ? '—' : undefined} options={portCities.map((c) => ({ id: c, label: c }))} />
+                </div>
+                <div>
+                  <Label>{t.portableStorageLabel}</Label>
+                  <SearchSelect
+                    ar={ar}
+                    value={unitId}
+                    onChange={setUnitId}
+                    placeholder="—"
+                    options={unitsInCity.map((u) => ({ id: u.id, label: [u.tag, u.name].filter(Boolean).join(' · ') }))}
+                  />
+                </div>
+              </>
+            )}
+
             <div>
               <Label>{t.selectItem}</Label>
               <SearchSelect
                 ar={ar}
-                value={itemId}
+                value={activeItemId}
                 onChange={setItemId}
-                placeholder={items.length === 0 ? t.noItemsHere : '—'}
-                options={items.map((i) => ({ id: i.id, label: `${i.code ? `${i.code} · ` : ''}${i.name} · ${i.qty} ${t.onHand}` }))}
+                placeholder={itemOptions.length === 0 ? t.noItemsHere : '—'}
+                options={itemOptions.map((i) => ({ id: i.id, label: `${i.code ? `${i.code} · ` : ''}${i.name} · ${i.qty} ${t.onHand}` }))}
               />
             </div>
 
-            {isWarehouse ? (
+            {isWarehouse &&
               whStock.length > 0 && (
                 <>
                   <div>
@@ -277,13 +313,7 @@ export default function OutboundCreateForm() {
                     <SearchSelect ar={ar} value={shelfId} onChange={setShelfId} options={shelfOptions.map((s) => ({ id: s.id, label: `${s.label} · ${s.qty} ${t.onHand}` }))} />
                   </div>
                 </>
-              )
-            ) : (
-              <div>
-                <Label hint={ar ? 'من أين يُسحب' : 'pull from'}>{t.city}</Label>
-                <input value={portCity || '—'} readOnly tabIndex={-1} className="rp-input" style={{ ...inputBase, background: '#F1F5F7', color: '#5b7280', cursor: 'default' }} />
-              </div>
-            )}
+              )}
 
             <div style={{ width: 160 }}>
               <Label hint={selected ? `${maxQty} ${t.onHand}` : undefined}>{t.quantity}</Label>

@@ -5,6 +5,7 @@ import {
   createSite,
   createZone,
   deleteCity,
+  displayCity,
   deleteShelf,
   deleteSite,
   deleteZone,
@@ -194,7 +195,8 @@ export default function Locations() {
     const w = remote?.warehouses.find((x) => x.id === id)
     setConfirmDel(null)
     setEName(w?.name ?? '')
-    setECity(w?.city ?? '')
+    // w.city is display-fixed (displayCity); the dropdown's values are the raw backend names
+    setECity(cities.find((c) => displayCity(c.name) === w?.city)?.name ?? w?.city ?? '')
     setEFeatures(w?.features ?? '')
     setEdit({ kind: 'site', id })
   }
@@ -419,7 +421,7 @@ export default function Locations() {
               if (cityConfirmDel === c.id) {
                 return (
                   <span key={c.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: '#FBEDED', border: '1px solid #f0c9c9', borderRadius: 999, padding: '4px 6px 4px 12px' }}>
-                    <span style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a' }}>{c.name}</span>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a' }}>{displayCity(c.name)}</span>
                     <button onClick={() => removeCity(c.id)} disabled={cityBusy} style={{ ...ghostBtn, border: 'none', background: '#C23B3B', color: '#fff', display: 'inline-flex', alignItems: 'center', gap: 5 }}>{cityBusy && <Spinner size={11} />}{t.delete}</button>
                     <button onClick={() => setCityConfirmDel('')} style={ghostBtn}>{t.cancel}</button>
                   </span>
@@ -427,7 +429,7 @@ export default function Locations() {
               }
               return (
                 <span key={c.id} className="rp-loc-actions" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, background: '#F4F8FA', border: '1px solid #E2E9EE', borderRadius: 999, padding: '6px 8px 6px 14px' }}>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a' }}>{c.name}</span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a' }}>{displayCity(c.name)}</span>
                   {canManage && (
                     <span style={{ display: 'inline-flex', gap: 4 }}>
                       <button onClick={() => { setCityConfirmDel(''); setCityEditId(c.id); setCityEditName(c.name) }} title={t.edit} aria-label={t.edit} className="rp-icon-btn" style={{ ...iconBtn, width: 24, height: 24 }}>
@@ -454,7 +456,7 @@ export default function Locations() {
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <input value={eName} onChange={(e) => setEName(e.target.value)} placeholder={t.siteName} autoFocus style={{ ...editInput, flex: 2, minWidth: 160 }} />
                   <div style={{ flex: 1, minWidth: 140 }}>
-                    <SearchSelect ar={ar} overlay value={eCity} onChange={setECity} placeholder={t.city} options={cities.map((c) => ({ id: c.name, label: c.name }))} />
+                    <SearchSelect ar={ar} overlay value={eCity} onChange={setECity} placeholder={t.city} options={cities.map((c) => ({ id: c.name, label: displayCity(c.name) }))} />
                   </div>
                   <input value={eFeatures} onChange={(e) => setEFeatures(e.target.value)} placeholder={ar ? 'الميزات' : 'Features'} style={{ ...editInput, flex: 2, minWidth: 160 }} />
                 </div>
@@ -573,7 +575,7 @@ export default function Locations() {
               {liveLoc && (
                 <>
                   <div style={{ flex: 1, minWidth: 150 }}>
-                    <SearchSelect ar={ar} overlay value={siteCity} onChange={setSiteCity} placeholder={cities.length === 0 ? (ar ? 'أضف مدينة أولًا' : 'Add a city first') : t.city} options={cities.map((c) => ({ id: c.name, label: c.name }))} />
+                    <SearchSelect ar={ar} overlay value={siteCity} onChange={setSiteCity} placeholder={cities.length === 0 ? (ar ? 'أضف مدينة أولًا' : 'Add a city first') : t.city} options={cities.map((c) => ({ id: c.name, label: displayCity(c.name) }))} />
                   </div>
                   <input value={siteFeatures} onChange={(e) => setSiteFeatures(e.target.value)} onKeyDown={onAddKey} placeholder={ar ? 'الميزات (اختياري)' : 'Features (optional)'} style={{ flex: 2, minWidth: 180, height: 40, border: '1px solid #E2E9EE', borderRadius: 9, padding: '0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', outline: 'none' }} />
                 </>
