@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { CATCOLOR, MON, REQSTATUS, ROLES, STATUS, type RequestStatus, type RequestType } from '../../portal/data'
-import { exportReport, getCatalogFilters, getReport, normalizeFilters, normalizeReport, type CatalogFilters, type ReportData } from '../../portal/api'
+import { displayCity, exportReport, getCatalogFilters, getCities, getReport, normalizeCities, normalizeFilters, normalizeReport, type CatalogFilters, type ReportData } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
 import { IconReports, IconBox } from '../../portal/icons'
 import Spinner from '../Spinner'
@@ -78,7 +78,18 @@ export default function Reports() {
       const res = await getCatalogFilters(token)
       if (cancelled) return
       const f = res.ok ? normalizeFilters(res.data) : null
-      if (f) setFilters(f)
+      if (!res.ok) console.error('[Reports] catalog/filters failed', res.status, res.error)
+      // no usable cities from /catalog/filters → use the Locations city list (same city ids)
+      if (!f?.cities.length) {
+        if (res.ok) console.warn('[Reports] catalog/filters returned no usable cities', res.data)
+        const cr = await getCities(token)
+        if (cancelled) return
+        const cs = (cr.ok ? normalizeCities(cr.data) : null) ?? []
+        const cities = cs.filter((c) => c.id).map((c) => ({ id: c.id, label: displayCity(c.name) }))
+        setFilters({ categories: [], storage: [], locations: [], ...f, cities })
+        return
+      }
+      setFilters(f)
     })()
     return () => {
       cancelled = true

@@ -334,20 +334,25 @@ export function getCatalogFilters(token: string): Promise<ApiResult<Record<strin
 export function normalizeFilters(data: unknown): CatalogFilters | null {
   if (!data || typeof data !== 'object') return null
   const d = data as Record<string, unknown>
-  const opt = (arr: unknown, valKey = 'id'): FilterOption[] =>
+  // entries may be {id, name}, {value, label} or {<kind>_id, <kind>_name}; ones without an
+  // id are dropped (the report filters by id), so accept every shape the backend uses
+  const opt = (arr: unknown, kind: string, valKey = 'id'): FilterOption[] =>
     Array.isArray(arr)
       ? arr
           .map((raw) => {
             const r = (raw || {}) as Record<string, unknown>
-            return { id: str(pick(r, [valKey, 'value', 'id'])), label: displayCity(str(pick(r, ['name', 'label']))) || '—' }
+            return {
+              id: str(pick(r, [valKey, 'value', 'id', `${kind}_id`])),
+              label: displayCity(str(pick(r, ['name', 'label', 'display_name', `${kind}_name`]))) || '—',
+            }
           })
           .filter((o) => o.id)
       : []
   return {
-    cities: opt(d.cities),
-    categories: opt(d.categories),
-    storage: opt(d.storage, 'value'),
-    locations: opt(d.locations),
+    cities: opt(d.cities ?? d.city, 'city'),
+    categories: opt(d.categories ?? d.category, 'category'),
+    storage: opt(d.storage, 'storage', 'value'),
+    locations: opt(d.locations ?? d.location, 'location'),
   }
 }
 
