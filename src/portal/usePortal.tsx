@@ -32,7 +32,7 @@ import {
   type Site,
 } from './data'
 import { useViewport } from './useViewport'
-import { API_ENABLED, createUser, mapRole, positionFromRole, requestLoginOtp, setActiveCompany, setUserActive, updateUser, verifyLoginOtp } from './api'
+import { accessBody, API_ENABLED, createUser, hasNoLocations, mapRole, normalizeAccess, OPEN_ACCESS, positionFromRole, requestLoginOtp, setActiveCompany, setUserActive, updateUser, verifyLoginOtp, type LocationAccess } from './api'
 
 type AddLevel = 'site' | 'zone' | 'shelf' | null
 
@@ -55,6 +55,7 @@ export interface PortalState {
     companyId?: number
     companies?: { id: number; name: string }[] // all companies the user can switch between
     expiresAt?: string // backend session expiry — a saved session past this isn't restored
+    access?: LocationAccess // the user's location access (login, refreshed by every dashboard load)
   } | null
   otpDigits: string[]
   otpCode: string
@@ -107,12 +108,14 @@ export interface PortalState {
   uEmail: string
   uMobile: string
   uRole: RoleKey
+  uAccess: LocationAccess
   editingUserId: string | null
   eUserId: number
   eName: string
   eEmail: string
   eMobile: string
   eRole: RoleKey
+  eAccess: LocationAccess
   togglingUserId: string | null
   toast: string | null
   counter: number
@@ -246,12 +249,14 @@ function freshState(defaultLang: Lang): PortalState {
     uEmail: '',
     uMobile: '',
     uRole: 'officer',
+    uAccess: OPEN_ACCESS,
     editingUserId: null,
     eUserId: 0,
     eName: '',
     eEmail: '',
     eMobile: '',
     eRole: 'officer',
+    eAccess: OPEN_ACCESS,
     togglingUserId: null,
     toast: null,
     counter: 1054,
@@ -482,7 +487,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
       const companies = d?.companies ?? []
       // more than one company → let the user pick before entering the app
       if (d && companies.length > 1) {
-        const session = { token: d.session_token, name: d.name, email: d.email, position: d.position_label || d.position, companies, expiresAt: d.expires_at }
+        const session = { token: d.session_token, name: d.name, email: d.email, position: d.position_label || d.position, companies, expiresAt: d.expires_at, access: normalizeAccess(d.location_access) ?? undefined }
         patch({ pendingLogin: { role, session, companies }, loginStep: 'company', authLoading: false, loginError: '' })
         return
       }
@@ -491,7 +496,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
       const companyId = only?.id ?? d?.company_id
       setActiveCompany(companyId ?? null)
       const session = d
-        ? { token: d.session_token, name: d.name, email: d.email, position: d.position_label || d.position, company: only?.name ?? d.company_name, companyId, companies, expiresAt: d.expires_at }
+        ? { token: d.session_token, name: d.name, email: d.email, position: d.position_label || d.position, company: only?.name ?? d.company_name, companyId, companies, expiresAt: d.expires_at, access: normalizeAccess(d.location_access) ?? undefined }
         : null
       patch({ role, session, screen: 'dashboard', loginStep: 'email', pendingRole: null, authLoading: false, loginError: '' })
       return
@@ -951,7 +956,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
   }, [ar, logAudit, now, patch, state.items, state.writeOffItemId, state.writeOffQty, state.writeOffReason, toast])
 
   // ---- add user (admin) ----------------------------------------------------
-  const startAddUser = useCallback(() => patch({ addingUser: true, uName: '', uEmail: '', uMobile: '', uRole: 'officer' }), [patch])
+  const startAddUser = useCallback(() => patch({ addingUser: true, uName: '', uEmail: '', uMobile: '', uRole: 'officer', uAccess: OPEN_ACCESS }), [patch])
   const cancelAddUser = useCallback(() => patch({ addingUser: false }), [patch])
   const submitUser = useCallback(async () => {
     if (state.savingUser) return
@@ -980,6 +985,9 @@ export function usePortalState(defaultLang: Lang = 'en') {
         phone: `966${number}`,
         country_code: '966',
         number,
+        // only administrators may send location_access (403 otherwise); administrators are
+        // never restricted, so it's left out for them, and when the switch is off
+        ...(state.role === 'admin' && state.uRole !== 'admin' && state.uAccess.restricted ? { location_access: accessBody(state.uAccess) } : {}),
       })
       patch({ savingUser: false })
       if (res.ok) {
@@ -997,12 +1005,12 @@ export function usePortalState(defaultLang: Lang = 'en') {
     patch((st) => ({ users: [...st.users, user], addingUser: false, uName: '', uEmail: '', uMobile: '' }))
     logAudit('movement', `User invited · ${name} (${ROLES[state.uRole].en})`, `دعوة مستخدم · ${name} (${ROLES[state.uRole].ar})`, null)
     toast(ar ? 'تمت دعوة المستخدم' : 'User invited')
-  }, [ar, logAudit, patch, refreshData, state.savingUser, state.session, state.uName, state.uEmail, state.uMobile, state.uRole, toast])
+  }, [ar, logAudit, patch, refreshData, state.savingUser, state.session, state.role, state.uName, state.uEmail, state.uMobile, state.uRole, state.uAccess, toast])
 
   // ---- edit user -----------------------------------------------------------
   const startEditUser = useCallback(
-    (u: { key: string; userId: number; name: string; email: string; number: string; role: RoleKey }) =>
-      patch({ editingUserId: u.key, eUserId: u.userId, eName: u.name, eEmail: u.email, eMobile: u.number, eRole: u.role, addingUser: false }),
+    (u: { key: string; userId: number; name: string; email: string; number: string; role: RoleKey; access?: LocationAccess | null }) =>
+      patch({ editingUserId: u.key, eUserId: u.userId, eName: u.name, eEmail: u.email, eMobile: u.number, eRole: u.role, eAccess: u.access ?? OPEN_ACCESS, addingUser: false }),
     [patch],
   )
   const cancelEditUser = useCallback(() => patch({ editingUserId: null }), [patch])
@@ -1026,7 +1034,15 @@ export function usePortalState(defaultLang: Lang = 'en') {
     const token = state.session?.token
     if (API_ENABLED && token && state.eUserId) {
       patch({ savingUser: true })
-      const res = await updateUser(token, { user_id: state.eUserId, name, position: positionFromRole(state.eRole), email, phone: `966${number}` })
+      const res = await updateUser(token, {
+        user_id: state.eUserId,
+        name,
+        position: positionFromRole(state.eRole),
+        email,
+        phone: `966${number}`,
+        // administrators only (403 otherwise); full selection when on, {restricted:false} when off
+        ...(state.role === 'admin' && state.eRole !== 'admin' ? { location_access: accessBody(state.eAccess) } : {}),
+      })
       patch({ savingUser: false })
       if (res.ok) {
         patch({ editingUserId: null })
@@ -1043,7 +1059,23 @@ export function usePortalState(defaultLang: Lang = 'en') {
       editingUserId: null,
     }))
     toast(ar ? 'تم تحديث المستخدم' : 'User updated')
-  }, [ar, patch, refreshData, state.savingUser, state.session, state.eUserId, state.eName, state.eEmail, state.eMobile, state.eRole, toast])
+  }, [ar, patch, refreshData, state.savingUser, state.session, state.role, state.eUserId, state.eName, state.eEmail, state.eMobile, state.eRole, state.eAccess, toast])
+
+  // refresh the signed-in user's location access (sent by every dashboard response) —
+  // an administrator's change applies from the user's next call, without logging in again
+  const setSessionAccess = useCallback(
+    (raw: unknown) => {
+      const access = normalizeAccess(raw)
+      if (!access) return
+      patch((st) => {
+        if (!st.session) return {}
+        const cur = st.session.access
+        const same = cur && cur.restricted === access.restricted && cur.warehouseIds.join() === access.warehouseIds.join() && cur.portableIds.join() === access.portableIds.join()
+        return same ? {} : { session: { ...st.session, access } }
+      })
+    },
+    [patch],
+  )
 
   const toggleUserActive = useCallback(
     async (key: string, userId: number, nextActive: boolean) => {
@@ -1193,6 +1225,9 @@ export function usePortalState(defaultLang: Lang = 'en') {
     // signed-in identity — real session when present, else the demo persona
     meName: state.session?.name || (ar ? ROLES[state.role].userAr : ROLES[state.role].userEn),
     meEmail: state.session?.email || `${ROLES[state.role].userEn.toLowerCase().replace(/ /g, '.')}@rp.gov.sa`,
+    // location access of the signed-in user: restricted users only get their locations' data
+    locationAccess: state.session?.access ?? null,
+    noLocations: hasNoLocations(state.session?.access),
     ...helpers,
     // actions
     now, toast, go, toggleLang, enter, setLoginEmail, submitEmail, resendOtp, setOtpDigit,
@@ -1202,6 +1237,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
     startAdd, cancelAdd, setAddVal, setAddType, commitAdd,
     openWriteOff, closeWriteOff, submitWriteOff,
     startAddUser, cancelAddUser, submitUser, startEditUser, cancelEditUser, submitEditUser, toggleUserActive, refreshData,
+    setSessionAccess,
   }
 }
 

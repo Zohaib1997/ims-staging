@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { ROLES, type RoleKey } from '../../portal/data'
-import { getDashboardWidgets, getUsers, normalizeUsers, normalizeWidgets, updateDashboardWidgets, type DashboardWidget, type RemoteUser } from '../../portal/api'
+import { getDashboardWidgets, getLocations, getUsers, normalizeLocations, normalizeUsers, normalizeWidgets, updateDashboardWidgets, type DashboardWidget, type LocationAccess, type RemoteUser } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
 import { IconPlus } from '../../portal/icons'
 import Spinner from '../Spinner'
+import LocationAccessEditor, { type AccessOption } from '../LocationAccessEditor'
 
 interface UserRow {
   key: string
@@ -16,6 +17,7 @@ interface UserRow {
   roleLabel: string
   status: string
   initials: string
+  access: LocationAccess | null
 }
 
 // Strip to the local 9-digit Saudi number (drop a leading 966 country code).
@@ -52,6 +54,35 @@ export default function System() {
       cancelled = true
     }
   }, [live, token, state.dataNonce])
+
+  // ---- location choices for the user form's access section (administrators assign them) ----
+  const canAssignLocations = live && state.role === 'admin'
+  const [accessOpts, setAccessOpts] = useState<{ warehouses: AccessOption[]; units: AccessOption[] } | null>(null)
+  useEffect(() => {
+    if (!canAssignLocations || !token) return
+    let cancelled = false
+    ;(async () => {
+      const res = await getLocations(token)
+      if (cancelled) return
+      const loc = res.ok ? normalizeLocations(res.data) : null
+      setAccessOpts({
+        warehouses: (loc?.warehouses ?? [])
+          .filter((w) => Number(w.id) > 0)
+          .map((w) => ({ id: Number(w.id), label: w.name, sub: w.city || undefined })),
+        units: (loc?.portable ?? [])
+          .filter((u) => Number(u.id) > 0)
+          .map((u) => ({ id: Number(u.id), label: u.tag || u.name, sub: [u.tag ? u.name : '', u.city].filter(Boolean).join(' · ') || undefined })),
+      })
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [canAssignLocations, token])
+  const accessEditor = (role: RoleKey, value: LocationAccess, onChange: (a: LocationAccess) => void) =>
+    // administrators always see everything, so the section is hidden for them
+    canAssignLocations && role !== 'admin' ? (
+      <LocationAccessEditor ar={ar} accent={accent} value={value} onChange={onChange} warehouses={accessOpts?.warehouses ?? []} units={accessOpts?.units ?? []} loading={!accessOpts} />
+    ) : null
 
   const loading = live && phase === 'loading'
   const usingRemote = live && remote !== null
@@ -109,6 +140,7 @@ export default function System() {
         roleLabel: u.role ? (ar ? ROLES[u.role].ar : ROLES[u.role].en) : u.positionLabel,
         status: u.status,
         initials: u.initials,
+        access: u.access,
       }))
     : state.users.map((u) => ({
         key: u.id,
@@ -121,6 +153,7 @@ export default function System() {
         roleLabel: ar ? ROLES[u.role].ar : ROLES[u.role].en,
         status: u.status,
         initials: u.initials,
+        access: null,
       }))
 
   // ---- edit-user validation ----
@@ -138,7 +171,10 @@ export default function System() {
   //   { label: ar ? 'فرض التفويض المزدوج للأصناف الحساسة' : 'Dual authorisation for sensitive items', desc: ar ? 'ختم السجل الملكي وما شابه' : 'Royal seal & equivalents', on: true },
   // ]
 
-  const roleOptions = (Object.keys(ROLES) as RoleKey[]).map((k) => ({ id: k, label: ar ? ROLES[k].ar : ROLES[k].en }))
+  // only an administrator can grant the Administrator position (the server refuses it with 403)
+  const roleOptions = (Object.keys(ROLES) as RoleKey[])
+    .filter((k) => k !== 'admin' || state.role === 'admin')
+    .map((k) => ({ id: k, label: ar ? ROLES[k].ar : ROLES[k].en }))
   const inputStyle = { width: '100%', height: 42, border: '1px solid #E2E9EE', borderRadius: 9, padding: '0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', outline: 'none' } as const
 
   // ---- add-user validation ----
@@ -206,6 +242,7 @@ export default function System() {
                 ))}
               </select>
             </div>
+            {accessEditor(state.uRole, state.uAccess, (uAccess) => p.patch({ uAccess }))}
             <div style={{ display: 'flex', gap: 8 }}>
               <button onClick={p.submitUser} disabled={!formValid || savingUser} style={{ flex: 1, border: 'none', background: !formValid || savingUser ? '#cfdbe2' : accent, color: !formValid || savingUser ? '#8aa0ad' : '#042331', fontWeight: 700, fontSize: 13.5, padding: '11px', borderRadius: 9, cursor: !formValid || savingUser ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
                 {savingUser && <Spinner size={14} />}
@@ -268,6 +305,7 @@ export default function System() {
                         ))}
                       </select>
                     </div>
+                    {accessEditor(state.eRole, state.eAccess, (eAccess) => p.patch({ eAccess }))}
                     <div style={{ display: 'flex', gap: 8 }}>
                       <button onClick={p.submitEditUser} disabled={!editValid || savingUser} style={{ flex: 1, border: 'none', background: !editValid || savingUser ? '#cfdbe2' : accent, color: !editValid || savingUser ? '#8aa0ad' : '#042331', fontWeight: 700, fontSize: 13.5, padding: '11px', borderRadius: 9, cursor: !editValid || savingUser ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
                         {savingUser && <Spinner size={14} />}
@@ -293,6 +331,16 @@ export default function System() {
                   {u.mobile && (
                     <span style={{ fontSize: 12.5, color: '#5b7280', whiteSpace: 'nowrap' }} dir="ltr">{u.mobile}</span>
                   )}
+                  {u.access?.restricted && (
+                    <span
+                      title={ar ? 'مقيّد بالمواقع المخصّصة' : 'Restricted to assigned locations'}
+                      style={{ fontSize: 11.5, fontWeight: 600, padding: '4px 10px', borderRadius: 999, background: '#FBF4E4', color: '#A9690A', whiteSpace: 'nowrap' }}
+                    >
+                      {ar
+                        ? `مقيّد · ${u.access.warehouseIds.length} مستودع · ${u.access.portableIds.length} وحدة`
+                        : `Limited · ${u.access.warehouseIds.length} warehouse${u.access.warehouseIds.length === 1 ? '' : 's'} · ${u.access.portableIds.length} unit${u.access.portableIds.length === 1 ? '' : 's'}`}
+                    </span>
+                  )}
                   <span style={{ fontSize: 12, fontWeight: 600, padding: '5px 12px', borderRadius: 999, background: tint, color }}>
                     {u.roleLabel || '—'}
                   </span>
@@ -302,7 +350,7 @@ export default function System() {
                   {canManage && (
                     <>
                       <button
-                        onClick={() => p.startEditUser({ key: u.key, userId: u.userId, name: u.name, email: u.email, number: u.number, role: u.role ?? 'officer' })}
+                        onClick={() => p.startEditUser({ key: u.key, userId: u.userId, name: u.name, email: u.email, number: u.number, role: u.role ?? 'officer', access: u.access })}
                         style={{ border: '1px solid #E2E9EE', background: '#fff', color: '#3c5666', fontSize: 12.5, fontWeight: 600, padding: '6px 12px', borderRadius: 8, cursor: 'pointer' }}
                       >
                         {t.editUser}

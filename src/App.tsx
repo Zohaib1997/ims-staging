@@ -49,7 +49,7 @@ function Content() {
 }
 
 function Root() {
-  const { state, ar, mobile } = usePortal()
+  const { state, ar, mobile, noLocations } = usePortal()
   const isLogin = state.screen === 'login'
   const [navOpen, setNavOpen] = useState(false)
 
@@ -82,6 +82,13 @@ function Root() {
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
             <Topbar mobile={mobile} onMenu={() => setNavOpen(true)} />
             <main style={{ flex: 1, overflow: 'auto', padding: mobile ? '18px 16px' : '28px 32px' }}>
+              {/* restricted user with nothing assigned: every list is empty — say why */}
+              {noLocations && (
+                <div role="status" style={{ maxWidth: 1180, margin: '0 auto 18px', display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px', background: '#FBF4E4', border: '1px solid #F0DFB8', borderRadius: 12, color: '#7a5a12', fontSize: 13.5, fontWeight: 600 }}>
+                  <span style={{ width: 24, height: 24, borderRadius: '50%', background: '#F4E4BF', color: '#A9690A', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontWeight: 800 }}>!</span>
+                  {ar ? 'لم يتم تخصيص أي مواقع لك بعد. تواصل مع المسؤول.' : 'No locations are assigned to you yet. Ask your administrator.'}
+                </div>
+              )}
               <Content />
             </main>
           </div>

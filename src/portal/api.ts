@@ -98,6 +98,7 @@ export interface VerifyData {
   session_token: string
   refresh_token?: string
   expires_at?: string
+  location_access?: unknown // see normalizeAccess
 }
 
 export function requestLoginOtp(email: string): Promise<ApiResult<OtpRequestData>> {
@@ -129,6 +130,7 @@ export interface DashboardActivity {
 export interface DashboardData {
   user?: { name: string; position?: string; position_label?: string }
   company?: { id: number; name: string }
+  location_access?: unknown // the current user's access — see normalizeAccess
   // any widget's data comes back null when that widget is disabled — all nullable
   summary: DashboardSummary | null
   storage_split: { warehouse: number; portable: number; total: number } | null
@@ -1057,6 +1059,37 @@ export function positionFromRole(role: RoleKey): string {
   return ROLE_POSITION[role]
 }
 
+// ---- location access (limit a user to assigned warehouses / portable units) ----
+// restricted:false = sees the whole company (always so for administrators).
+// restricted:true  = sees only the ids listed; both empty = sees nothing (empty ≠ "all").
+// Ids come from /inventory/locations: warehouses[].id and portable_storage[].id.
+export interface LocationAccess {
+  restricted: boolean
+  warehouseIds: number[]
+  portableIds: number[]
+}
+export const OPEN_ACCESS: LocationAccess = { restricted: false, warehouseIds: [], portableIds: [] }
+
+export function normalizeAccess(v: unknown): LocationAccess | null {
+  if (!v || typeof v !== 'object') return null
+  const a = v as Record<string, unknown>
+  const ids = (x: unknown) => (Array.isArray(x) ? x.map((n) => Number(idOf(n))).filter((n) => n > 0) : [])
+  return { restricted: a.restricted === true, warehouseIds: ids(a.warehouse_ids), portableIds: ids(a.portable_storage_ids) }
+}
+
+// The location_access body to save. Each list replaces the saved one, and a bare
+// {restricted:true} would revive old assignments — so when on, always send all three keys.
+export function accessBody(a: LocationAccess) {
+  return a.restricted
+    ? { restricted: true, warehouse_ids: a.warehouseIds, portable_storage_ids: a.portableIds }
+    : { restricted: false }
+}
+
+// a restricted user with nothing assigned gets empty lists everywhere
+export function hasNoLocations(a: LocationAccess | null | undefined): boolean {
+  return !!a?.restricted && a.warehouseIds.length === 0 && a.portableIds.length === 0
+}
+
 // ---- users -----------------------------------------------------------------
 export interface RemoteUser {
   id: string
@@ -1067,6 +1100,7 @@ export interface RemoteUser {
   positionLabel: string
   status: string
   initials: string
+  access: LocationAccess | null // null when the backend doesn't send it
 }
 export function getUsers(token: string): Promise<ApiResult<Record<string, unknown>>> {
   return post('/inventory/users', {}, token)
@@ -1078,6 +1112,7 @@ export interface UserCreateBody {
   phone: string // full international form, e.g. "966500000000"
   country_code: string // "966"
   number: string // local part, e.g. "500000000"
+  location_access?: ReturnType<typeof accessBody> // administrators only; leave out otherwise (403)
 }
 export function createUser(token: string, body: UserCreateBody): Promise<ApiResult<unknown>> {
   return post('/inventory/users/create', body, token)
@@ -1088,6 +1123,7 @@ export interface UserUpdateBody {
   position: string
   email: string
   phone: string // full international form, e.g. "966500000000"
+  location_access?: ReturnType<typeof accessBody> // administrators only; leave out otherwise (403)
 }
 export function updateUser(token: string, body: UserUpdateBody): Promise<ApiResult<unknown>> {
   return post('/inventory/users/update', body, token)
@@ -1126,6 +1162,7 @@ export function normalizeUsers(data: unknown): RemoteUser[] | null {
       positionLabel: str(pick(r, ['position_label', 'position', 'role_label', 'role'])),
       status,
       initials: initials || '—',
+      access: normalizeAccess(r.location_access),
     }
   })
 }

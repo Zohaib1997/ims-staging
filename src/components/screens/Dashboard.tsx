@@ -28,7 +28,7 @@ const ACTIVITY_DOT: Record<string, [string, string]> = {
 
 export default function Dashboard() {
   const p = usePortal()
-  const { state, ar, t, accentDark, mobile, apiAuth, isPortable, catLabel, dotFor } = p
+  const { state, ar, t, accentDark, mobile, apiAuth, isPortable, catLabel, dotFor, setSessionAccess } = p
   const token = state.session?.token
 
   // ---- live dashboard from the backend (falls back to demo data) ----
@@ -43,7 +43,11 @@ export default function Dashboard() {
     ;(async () => {
       const [res, wres] = await Promise.all([getDashboard(token), getDashboardWidgets(token)])
       if (cancelled) return
-      if (res.ok && res.data) setRemote(res.data)
+      if (res.ok && res.data) {
+        setRemote(res.data)
+        // keep the user's location access current (an admin may have changed it)
+        setSessionAccess(res.data.location_access)
+      }
       const widgets = wres.ok ? normalizeWidgets(wres.data) : null
       if (widgets) setWidgetMap(widgetEnabledMap(widgets))
       setLoading(false)
@@ -51,7 +55,7 @@ export default function Dashboard() {
     return () => {
       cancelled = true
     }
-  }, [apiAuth, token])
+  }, [apiAuth, token, setSessionAccess])
 
   const sum = remote?.summary
   const portableCount = Object.keys(p.portable).length

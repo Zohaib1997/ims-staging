@@ -284,7 +284,9 @@ export default function Catalog() {
             </div>
           ))
         ) : rows.length === 0 ? (
-          <div style={{ padding: 56, textAlign: 'center', color: '#9aabb6' }}>{t.noResults}</div>
+          <div style={{ padding: 56, textAlign: 'center', color: '#9aabb6' }}>
+            {p.noLocations ? (ar ? 'لم يتم تخصيص أي مواقع لك بعد. تواصل مع المسؤول.' : 'No locations are assigned to you yet. Ask your administrator.') : t.noResults}
+          </div>
         ) : (
           rows.map((r) => {
             const sg = storageBadge(r.portable)
