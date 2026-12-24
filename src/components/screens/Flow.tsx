@@ -1,12 +1,13 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { MON, REQSTATUS, ROLES, type FlowKey, type RequestStatus } from '../../portal/data'
-import { fulfillRequest, getCatalog, getInbound, getLocations, getOutbound, getTransfers, normalizeCatalog, normalizeFlowList, normalizeLocations, rejectRequest, type FlowListPage, type FlowRowData, type SavedPhoto } from '../../portal/api'
+import { fulfillRequest, getCatalog, getInbound, getLocations, getOutbound, getTransfers, normalizeCatalog, normalizeFlowList, normalizeLocations, piecesOf, rejectRequest, type FlowListPage, type FlowRowData, type SavedPhoto } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
 import { IconCamera, IconInbound, IconOutbound, IconPencil, IconPlus, IconPrinter, IconSearch, IconSwap } from '../../portal/icons'
 import InboundPhotosModal, { type PhotoTarget } from '../InboundPhotosModal'
 import { inboundBarcode, printBarcode } from '../../portal/barcode'
 import InboundCreateForm, { type InboundEdit } from '../InboundCreateForm'
 import Pagination from '../Pagination'
+import { FulfilPiecesModal, RequestSerialsModal } from '../RequestSerials'
 import { usePaged } from '../usePaged'
 import Spinner from '../Spinner'
 
@@ -52,6 +53,8 @@ interface FlowRow {
   rejected: boolean
   barcode: string
   photos: SavedPhoto[]
+  trackPieces: boolean
+  pieceCount: number
   src?: FlowRowData // live rows: the API row, for pre-filling the edit form
 }
 
@@ -174,14 +177,38 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
     const r = e.currentTarget.getBoundingClientRect()
     setTip({ lines, x: r.left, y: r.top })
   }
-  const doAction = async (numId: string, kind: 'reject' | 'fulfill') => {
+  // a tracked check-out / transfer raised before tracking was on names no serials: its fulfil
+  // asks for them (`error` — the backend's answer to the last attempt)
+  const [fulfilPick, setFulfilPick] = useState<{ row: FlowRow; error: string } | null>(null)
+  const [serialsOf, setSerialsOf] = useState<FlowRow | null>(null)
+  const needsPick = (row: FlowRow) => !isInbound && row.trackPieces && row.pieceCount === 0
+  const doAction = async (numId: string, kind: 'reject' | 'fulfill', row?: FlowRow, pieceIds?: number[]) => {
     if (!token || actingId) return
+    if (kind === 'fulfill' && row && !pieceIds && needsPick(row)) return setFulfilPick({ row, error: '' })
     setActingId(`${numId}:${kind}`)
-    const res = await (kind === 'reject' ? rejectRequest : fulfillRequest)(token, Number(numId))
+    const res = kind === 'reject' ? await rejectRequest(token, Number(numId)) : await fulfillRequest(token, Number(numId), pieceIds)
     setActingId(null)
     if (res.ok) {
-      p.toast(kind === 'reject' ? (ar ? 'تم رفض الطلب' : 'Request rejected') : ar ? 'تم تنفيذ الطلب' : 'Request fulfilled')
+      setFulfilPick(null)
+      // a fulfilled check-in of a tracked item numbers its pieces — say which serials it got
+      const made = kind === 'fulfill' && isInbound ? piecesOf(res.data) : null
+      // "(GDC-CHAIR-001 … GDC-CHAIR-050)"; the response lists at most 50, so a longer run ends in "…"
+      const firstSn = made?.pieces[0]?.serial ?? ''
+      const lastSn = made && made.count > 1 && made.count === made.pieces.length ? made.pieces[made.pieces.length - 1].serial : ''
+      const range = firstSn ? ` (${firstSn}${made && made.count > 1 ? (lastSn ? ` … ${lastSn}` : ' …') : ''})` : ''
+      p.toast(
+        kind === 'reject'
+          ? ar ? 'تم رفض الطلب' : 'Request rejected'
+          : made && made.count > 0
+            ? ar ? `تم تنفيذ الطلب · ${made.count} رقمًا تسلسليًا${range}` : `Request fulfilled · ${made.count} ${made.count === 1 ? 'serial' : 'serials'}${range}`
+            : ar ? 'تم تنفيذ الطلب' : 'Request fulfilled',
+      )
       p.refreshData()
+    } else if (kind === 'fulfill' && row && !isInbound && /choose the exact serials/i.test(res.error || '')) {
+      // the list didn't say it was tracked, but the backend wants serials: ask for them
+      setFulfilPick({ row, error: pieceIds ? res.error || '' : '' })
+    } else if (pieceIds && fulfilPick) {
+      setFulfilPick({ ...fulfilPick, error: res.error || (ar ? 'تعذّر الإجراء' : 'Action failed') })
     } else {
       p.toast(res.error || (ar ? 'تعذّر الإجراء' : 'Action failed'))
     }
@@ -265,6 +292,8 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
       rejected: r.status === 'rejected',
       barcode: '',
       photos: [],
+      trackPieces: false,
+      pieceCount: 0,
     }
   })
   const paged = usePaged(demoRows, PAGE_SIZE, `${flowKey}|${state.role}|${state.lang}`)
@@ -300,6 +329,8 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
           rejected: r.statusValue === 'rejected',
           barcode: inboundBarcode(serialFor(r), r.product === '—' ? '' : r.product, r.qty, r.reference),
           photos: r.photos,
+          trackPieces: r.trackPieces,
+          pieceCount: r.pieceCount || r.pieces.length,
           src: r,
         }
       })
@@ -433,6 +464,20 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
                   {row.product}
                 </div>
                 {!isInbound && <div style={{ fontSize: 11.5, color: '#93a6b1', marginTop: 2 }}>{row.requester}</div>}
+                {row.pieceCount > 0 && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setSerialsOf(row) }}
+                    style={{ marginTop: 3, border: 'none', background: '#EFE8FA', color: '#6A4BA8', fontSize: 11, fontWeight: 600, padding: '2px 8px', borderRadius: 999, cursor: 'pointer' }}
+                  >
+                    {/* a pending check-in holds only its returning pieces; new ones are numbered on fulfilment */}
+                    {isInbound && row.actionable
+                      ? ar ? `${row.pieceCount} قطعة عائدة` : `${row.pieceCount} returning`
+                      : ar ? `${row.pieceCount} رقمًا تسلسليًا` : `${row.pieceCount} ${row.pieceCount === 1 ? 'serial' : 'serials'}`}
+                  </button>
+                )}
+                {needsPick(row) && row.actionable && (
+                  <div style={{ fontSize: 11, color: '#A9690A', marginTop: 3 }}>{ar ? 'يلزم اختيار القطع عند التنفيذ' : 'Pick serials when fulfilling'}</div>
+                )}
               </div>
               <span
                 onMouseEnter={(e) => showTip(e, row)}
@@ -490,6 +535,7 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
                                       itemId: r?.itemId ?? '', categoryId: r?.categoryId ?? '', category: r?.category ?? '', color: r?.color ?? '',
                                       serial: r?.serial ?? '', lotNumber: r?.lotNumber ?? '', lotExpiry: r?.lotExpiry ?? '',
                                       shelfId: r?.shelfId ?? '', portableId: r?.portableId ?? '', locationDetails: r?.locationDetails ?? '',
+                                      trackPieces: !!r?.trackPieces, pieces: r?.pieces ?? [],
                                     })
                                   }}
                                   disabled={rowBusy}
@@ -506,7 +552,7 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
                               )}
                               {canAct && row.actionable && (
                               <>
-                              <button onClick={() => doAction(row.numId, 'fulfill')} disabled={rowBusy} style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 12.5, padding: '7px 14px', borderRadius: 8, cursor: rowBusy ? 'wait' : 'pointer', whiteSpace: 'nowrap', opacity: rowBusy ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <button onClick={() => doAction(row.numId, 'fulfill', row)} disabled={rowBusy} style={{ border: 'none', background: accent, color: '#042331', fontWeight: 700, fontSize: 12.5, padding: '7px 14px', borderRadius: 8, cursor: rowBusy ? 'wait' : 'pointer', whiteSpace: 'nowrap', opacity: rowBusy ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                                 {fulfilling && <Spinner size={13} />}
                                 {t.fulfil}
                               </button>
@@ -562,6 +608,34 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
 
       {editing && <InboundCreateForm edit={editing} onClose={() => setEditing(null)} />}
       {photoTarget && <InboundPhotosModal target={photoTarget} onClose={() => setPhotoTarget(null)} />}
+      {serialsOf && token && (
+        <RequestSerialsModal
+          ar={ar}
+          token={token}
+          requestId={Number(serialsOf.numId)}
+          reference={serialsOf.id}
+          product={serialsOf.product}
+          count={serialsOf.pieceCount}
+          first={serialsOf.src?.pieces ?? []}
+          onClose={() => setSerialsOf(null)}
+        />
+      )}
+      {fulfilPick && token && (
+        <FulfilPiecesModal
+          ar={ar}
+          accent={accent}
+          token={token}
+          reference={fulfilPick.row.id}
+          product={fulfilPick.row.product}
+          itemId={fulfilPick.row.src?.itemId ?? ''}
+          qty={Number(fulfilPick.row.qty) || 0}
+          shelfId={flowKey === 'transfers' ? fulfilPick.row.src?.fromShelfId || undefined : undefined}
+          busy={actingId === `${fulfilPick.row.numId}:fulfill`}
+          error={fulfilPick.error}
+          onFulfil={(ids) => doAction(fulfilPick.row.numId, 'fulfill', fulfilPick.row, ids)}
+          onClose={() => setFulfilPick(null)}
+        />
+      )}
 
       {tip && (
         <div

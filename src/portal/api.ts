@@ -205,6 +205,7 @@ export interface CatalogParams {
   location_id?: number
   shelf_id?: number
   category_id?: number
+  portable_storage_id?: number // items in one portable unit
 }
 
 export function getCatalog(token: string, params: CatalogParams): Promise<ApiResult<Record<string, unknown>>> {
@@ -216,14 +217,15 @@ export interface Category {
   id: string
   name: string
   trackExpiry: boolean
+  trackPieces: boolean // every piece gets its own serial (exclusive with trackExpiry)
 }
 export function getCategories(token: string): Promise<ApiResult<Record<string, unknown>>> {
   return post('/inventory/categories', {}, token)
 }
-export function createCategory(token: string, body: { name: string; track_expiry: boolean }): Promise<ApiResult<unknown>> {
+export function createCategory(token: string, body: { name: string; track_expiry: boolean; track_pieces?: boolean }): Promise<ApiResult<unknown>> {
   return post('/inventory/categories/create', body, token)
 }
-export function updateCategory(token: string, body: { category_id: number; name: string; track_expiry?: boolean }): Promise<ApiResult<unknown>> {
+export function updateCategory(token: string, body: { category_id: number; name: string; track_expiry?: boolean; track_pieces?: boolean }): Promise<ApiResult<unknown>> {
   return post('/inventory/categories/update', body, token)
 }
 export function deleteCategory(token: string, categoryId: number): Promise<ApiResult<unknown>> {
@@ -239,6 +241,7 @@ export function normalizeCategories(data: unknown): Category[] | null {
       id: str(pick(r, ['id'])),
       name: str(pick(r, ['name', 'display_name'])) || '—',
       trackExpiry: !!(r.track_expiry ?? r.tracks_expiry),
+      trackPieces: !!r.track_pieces,
     }
   })
 }
@@ -280,6 +283,11 @@ export interface FlowRowData {
   shelfId: string
   portableId: string
   locationDetails: string
+  fromShelfId: string // transfer source shelf, when present
+  // piece tracking: serials on this request (`pieces` holds at most the first 50)
+  trackPieces: boolean
+  pieceCount: number
+  pieces: PieceRef[]
 }
 // a photo already stored on the backend — `ref` identifies it for removal (its id, else its URL)
 export interface SavedPhoto {
@@ -308,11 +316,17 @@ export function getTransfers(token: string, params: FlowListParams): Promise<Api
 }
 
 // ---- transfer create (move stock between shelves) --------------------------
+// Each end is a warehouse shelf OR a portable unit: send exactly one from_* and one to_* id.
+// item_id is the item at the From end (a product has one item for the warehouses and one per unit).
 export interface TransferCreateBody {
   item_id: number
-  from_shelf_id: number
-  to_shelf_id: number
-  quantity: number
+  from_shelf_id?: number
+  from_portable_storage_id?: number
+  to_shelf_id?: number
+  to_portable_storage_id?: number
+  lot_id?: number // expiry-tracked item with a portable unit on either end
+  quantity?: number // may be left out when piece_ids is sent (must equal their count if sent)
+  piece_ids?: number[] // the exact pieces to move — required for piece-tracked items
   note?: string
 }
 export function createTransfer(token: string, body: TransferCreateBody): Promise<ApiResult<unknown>> {
@@ -508,8 +522,9 @@ export function normalizeAudit(data: unknown): AuditPage | null {
 export function rejectRequest(token: string, requestId: number): Promise<ApiResult> {
   return post('/inventory/requests/reject', { request_id: requestId }, token)
 }
-export function fulfillRequest(token: string, requestId: number): Promise<ApiResult> {
-  return post('/inventory/requests/fulfill', { request_id: requestId }, token)
+// piece_ids: only for a check-out / transfer of a tracked item raised before tracking was on
+export function fulfillRequest(token: string, requestId: number, pieceIds?: number[]): Promise<ApiResult> {
+  return post('/inventory/requests/fulfill', { request_id: requestId, ...(pieceIds?.length ? { piece_ids: pieceIds } : {}) }, token)
 }
 
 // ---- inbound create (check-in) ---------------------------------------------
@@ -534,6 +549,8 @@ export interface InboundCreateBody {
   lot_expiry?: string
   // free-text note on where exactly the item is placed (e.g. "top shelf, left side")
   location_details?: string
+  // piece-tracked item: pieces coming back keep their serial (the rest are numbered as new)
+  piece_ids?: number[]
 }
 export function createInbound(token: string, body: InboundCreateBody): Promise<ApiResult<unknown>> {
   return post('/inventory/inbound/create', body, token)
@@ -562,12 +579,114 @@ export function uploadInboundPhotos(token: string, requestId: number, photos: st
 // ---- outbound create (check-out) -------------------------------------------
 export interface OutboundCreateBody {
   item_id: number
-  quantity: number
+  quantity?: number // may be left out when piece_ids is sent
+  piece_ids?: number[] // the exact pieces to check out — required for piece-tracked items
   shelf_id?: number // which location to pull from (when the item is in several)
   lot_id?: number // required for expiry-tracked items (which batch to pull)
 }
 export function createOutbound(token: string, body: OutboundCreateBody): Promise<ApiResult<unknown>> {
   return post('/inventory/outbound/create', body, token)
+}
+
+// ---- pieces (numbered serials under one SKU) --------------------------------
+export interface PieceRef {
+  id: string
+  serial: string
+}
+export interface Piece extends PieceRef {
+  itemId: string
+  statusValue: string // in_storage | checked_out
+  statusLabel: string
+  storage: string
+  location: string // for a checked-out piece: where it was last stored
+  shelfId: string
+  portableId: string
+  openRequestId: string // the pending / approved request holding it, if any
+}
+export interface PiecesParams {
+  // one of these is required; serial_number_id covers the SKU in all its locations
+  item_id?: number
+  request_id?: number
+  serial_number_id?: number
+  status?: 'in_storage' | 'checked_out' // omit for both
+  available?: boolean // true leaves out pieces already on a pending or approved request
+  shelf_id?: number
+  search?: string
+  page?: number
+  page_size?: number // default 100, max 500
+}
+export interface PiecesPage {
+  pieces: Piece[]
+  page: number
+  pageSize: number
+  total: number
+  totalPages: number
+}
+export function getPieces(token: string, params: PiecesParams): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/pieces', params, token)
+}
+function pieceRefs(v: unknown): PieceRef[] {
+  return (Array.isArray(v) ? v : [])
+    .map((raw) => {
+      const r = (raw || {}) as Record<string, unknown>
+      return { id: idOf(r.id), serial: str(pick(r, ['serial', 'name'])) }
+    })
+    .filter((x) => x.id || x.serial)
+}
+export function normalizePieces(data: unknown): PiecesPage | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  if (!Array.isArray(d.pieces)) return null
+  const pieces: Piece[] = d.pieces.map((raw) => {
+    const r = (raw || {}) as Record<string, unknown>
+    const so = (r.status && typeof r.status === 'object' ? r.status : {}) as Record<string, unknown>
+    return {
+      id: idOf(r.id),
+      serial: str(pick(r, ['serial', 'name'])) || `#${idOf(r.id)}`,
+      itemId: idOf(r.item_id),
+      statusValue: str(so.value) || str(r.status),
+      statusLabel: str(so.label) || str(so.value) || str(r.status),
+      storage: str(r.storage),
+      location: displayCity(str(r.location)),
+      shelfId: idOf(r.shelf_id),
+      portableId: idOf(r.portable_storage_id),
+      openRequestId: idOf(r.open_request_id),
+    }
+  })
+  const pg = (d.pagination && typeof d.pagination === 'object' ? d.pagination : d) as Record<string, unknown>
+  const pageSize = Number(pick(pg, ['page_size']) ?? pieces.length) || pieces.length || 100
+  const total = Number(pick(pg, ['total']) ?? pieces.length) || pieces.length
+  return {
+    pieces,
+    page: Number(pick(pg, ['page']) ?? 1) || 1,
+    pageSize,
+    total,
+    totalPages: Number(pick(pg, ['total_pages']) ?? Math.max(1, Math.ceil(total / (pageSize || 1)))) || 1,
+  }
+}
+// Every piece matching `params`, page by page (500 a page, stops at 10,000). For pickers, which
+// filter and select across the whole list. `error` is set when the first page fails; a later
+// page failing returns what was gathered.
+export async function getAllPieces(token: string, params: Omit<PiecesParams, 'page' | 'page_size'>): Promise<{ pieces: Piece[]; error: string }> {
+  const all: Piece[] = []
+  for (let page = 1; page <= 20; page++) {
+    const res = await getPieces(token, { ...params, page, page_size: 500 })
+    const norm = res.ok ? normalizePieces(res.data) : null
+    if (!norm) {
+      if (page > 1) return { pieces: all, error: '' }
+      if (res.ok) console.error('[pieces] unrecognised payload', res.data)
+      return { pieces: [], error: res.ok ? 'Unrecognised serial data' : res.error || `HTTP ${res.status}` }
+    }
+    all.push(...norm.pieces)
+    if (norm.pieces.length === 0 || page >= norm.totalPages || all.length >= norm.total) break
+  }
+  return { pieces: all, error: '' }
+}
+// piece_count + pieces (first 50) from a create / fulfil response
+export function piecesOf(data: unknown): { count: number; pieces: PieceRef[] } {
+  const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
+  const pieces = pieceRefs(d.pieces)
+  return { count: Number(d.piece_count ?? pieces.length) || 0, pieces }
 }
 
 // ---- locations -------------------------------------------------------------
@@ -767,6 +886,10 @@ export function normalizeFlowList(data: unknown): FlowListPage | null {
       shelfId: idOf(pick(r, ['shelf_id', 'to_shelf_id', 'location_id'])),
       portableId: idOf(pick(r, ['portable_storage_id', 'portable_id', 'portable_unit_id', 'portable_storage', 'portable_unit'])),
       locationDetails: str(pick(r, ['location_details', 'location_detail'])),
+      fromShelfId: idOf(pick(r, ['from_shelf_id', 'source_shelf_id'])),
+      trackPieces: !!r.track_pieces,
+      pieceCount: Number(r.piece_count ?? 0) || 0,
+      pieces: pieceRefs(r.pieces),
     }
   })
   const counts =(d.counts && typeof d.counts === 'object' ? d.counts : {}) as Record<string, unknown>
@@ -822,6 +945,8 @@ export interface ItemDetail {
   lastMovement: string
   shelfId: string
   trackExpiry: boolean
+  trackPieces: boolean
+  sku: string // the SKU the pieces are numbered under (e.g. GDC-CHAIR → GDC-CHAIR-001)
   lots: ItemLot[]
   portableUnit: string // backend reference of the portable unit (e.g. W12213), when storage is portable
   stockByLocation: { shelfId: string; shelf: string; zone: string; site: string; city: string; full: string; qty: number }[]
@@ -843,6 +968,8 @@ export interface CatalogItem {
   uom: string
   status: string
   trackExpiry: boolean
+  trackPieces: boolean
+  portableId: string // the unit this item is in; blank for warehouse items
   expiry: string // nearest lot expiry (yyyy-mm-dd), when the backend supplies it
   expired: boolean // backend-provided expired flag, when present
 }
@@ -938,6 +1065,8 @@ export function normalizeCatalog(data: unknown): CatalogPage | null {
       uom: str(pick(r, ['uom', 'unit', 'uom_name'])),
       status: str(pick(r, ['status', 'state'])),
       trackExpiry: !!(r.track_expiry ?? r.tracks_expiry),
+      trackPieces: !!r.track_pieces,
+      portableId: idOf(r.portable_storage_id),
       expiry: str(pick(r, ['nearest_expiry_date', 'expiry_date', 'expiry', 'nearest_expiry'])),
       expired: !!(r.is_expired ?? r.expired),
     }
@@ -997,6 +1126,8 @@ export function normalizeItem(data: unknown): ItemDetail | null {
     shelfId: str(pick(loc, ['shelf_id', 'shelfId'])),
     portableUnit: str(pick(loc, ['portable_unit', 'reference', 'portable_reference'])),
     trackExpiry: !!d.track_expiry,
+    trackPieces: !!d.track_pieces,
+    sku: str(pick(d, ['sku', 'serial_number'])),
     stockByLocation: sblRaw.map((raw) => {
       const r = (raw || {}) as Record<string, unknown>
       return {

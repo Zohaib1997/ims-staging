@@ -5,7 +5,7 @@ import { usePortal } from '../../portal/usePortal'
 import { IconReports, IconBox } from '../../portal/icons'
 import Spinner from '../Spinner'
 
-type DatasetKey = 'inventory' | 'requests' | 'audit' | 'writeoffs'
+type DatasetKey = 'inventory' | 'pieces' | 'requests' | 'audit' | 'writeoffs'
 
 const selectStyle = { height: 42, border: '1px solid #E2E9EE', borderRadius: 10, padding: '0 32px 0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', cursor: 'pointer', minWidth: 150 } as const
 const dateStyle = { height: 42, border: '1px solid #E2E9EE', borderRadius: 10, padding: '0 12px', fontSize: 13.5, color: '#112A38', background: '#fff', cursor: 'pointer' } as const
@@ -41,8 +41,8 @@ export default function Reports() {
   const token = state.session?.token
   const live = apiAuth && !!token
 
-  // reports are always the inventory dataset (the dataset picker was removed)
-  const [dataset] = useState<DatasetKey>('inventory')
+  // live: inventory, or pieces (one row per serial of piece-tracked items); demo: inventory only
+  const [dataset, setDataset] = useState<DatasetKey>('inventory')
   const [city, setCity] = useState('all')
   const [storage, setStorage] = useState('all')
   const [cat, setCat] = useState('all')
@@ -96,7 +96,13 @@ export default function Reports() {
     }
   }, [live, token])
 
-  const inv = dataset === 'inventory'
+  // inventory and pieces both filter by storage + category
+  const inv = dataset === 'inventory' || dataset === 'pieces'
+  const pickDataset = (d: DatasetKey) => {
+    if (d === dataset) return
+    setDataset(d)
+    setStatus('all') // the two datasets have different statuses
+  }
   useEffect(() => {
     if (!live || !token) return
     let cancelled = false
@@ -243,6 +249,11 @@ export default function Reports() {
   const liveStorageOpts = [{ id: 'all', label: t.stAll }, ...(filters?.storage ?? [])]
   const liveCatOpts = [{ id: 'all', label: t.allCategories }, ...(filters?.categories ?? [])]
   const liveInvStatusOpts = [{ id: 'all', label: t.allStatuses }, ...(Object.keys(STATUS) as (keyof typeof STATUS)[]).filter((s) => s !== 'in_transit' && s !== 'maintenance').map((s) => ({ id: s, label: STATUS[s][ar ? 'ar' : 'en'] }))]
+  const livePieceStatusOpts = [
+    { id: 'all', label: t.allStatuses },
+    { id: 'in_storage', label: ar ? 'في المخزن' : 'In storage' },
+    { id: 'checked_out', label: ar ? 'مُخرجة' : 'Checked out' },
+  ]
   const liveReqStatusOpts = [{ id: 'all', label: t.allStatuses }, ...(Object.keys(REQSTATUS) as RequestStatus[]).filter((s) => s !== 'pending' && s !== 'approved').map((s) => ({ id: s, label: REQSTATUS[s][ar ? 'ar' : 'en'] }))]
   const recordCount = usingRemote ? remote!.count : rows.length
 
@@ -286,6 +297,25 @@ export default function Reports() {
         <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'flex-end', paddingInlineEnd: 44 }}>
           {live ? (
             <>
+              <div>
+                <label style={labelStyle}>{ar ? 'التقرير' : 'Report'}</label>
+                <div role="tablist" style={{ display: 'flex', gap: 4, background: '#F1F5F7', borderRadius: 10, padding: 3, height: 42, boxSizing: 'border-box' }}>
+                  {([
+                    ['inventory', ar ? 'المخزون' : 'Inventory'],
+                    ['pieces', ar ? 'الأرقام التسلسلية' : 'Serials'],
+                  ] as [DatasetKey, string][]).map(([id, label]) => (
+                    <button
+                      key={id}
+                      role="tab"
+                      aria-selected={dataset === id}
+                      onClick={() => pickDataset(id)}
+                      style={{ border: 'none', background: dataset === id ? '#fff' : 'transparent', boxShadow: dataset === id ? '0 1px 2px rgba(0,0,0,0.08)' : 'none', color: dataset === id ? '#1c3a4a' : '#6c8392', fontSize: 13, fontWeight: 600, padding: '0 13px', borderRadius: 8, cursor: 'pointer' }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <Filter label={t.city} value={city} onChange={setCity} opts={liveCityOpts} />
               {inv && (
                 <>
@@ -293,7 +323,7 @@ export default function Reports() {
                   <Filter label={t.category} value={cat} onChange={setCat} opts={liveCatOpts} />
                 </>
               )}
-              <Filter label={t.colStatus} value={status} onChange={setStatus} opts={inv ? liveInvStatusOpts : liveReqStatusOpts} />
+              <Filter label={t.colStatus} value={status} onChange={setStatus} opts={dataset === 'pieces' ? livePieceStatusOpts : inv ? liveInvStatusOpts : liveReqStatusOpts} />
             </>
           ) : (
             <>

@@ -13,11 +13,14 @@ import {
   type CatalogItem,
   type Category,
   type LocSite,
+  type Piece,
+  type PieceRef,
   type SavedPhoto,
 } from '../portal/api'
 import { usePortal } from '../portal/usePortal'
 import { IconPlus } from '../portal/icons'
 import SearchSelect from './SearchSelect'
+import SerialPicker from './SerialPicker'
 import Spinner from './Spinner'
 
 interface ShelfOpt {
@@ -67,7 +70,14 @@ export interface InboundEdit {
   portableId: string
   locationDetails: string
   photos: SavedPhoto[] // already uploaded — shown (removable), not re-sent
+  trackPieces: boolean
+  pieces: PieceRef[] // returning pieces already on this check-in (first 50)
 }
+
+// most new pieces one check-in may number (backend limit)
+const MAX_NEW_PIECES = 5000
+// a piece already on this check-in, offered in the picker even though it's held by it
+const asPiece = (r: PieceRef): Piece => ({ ...r, itemId: '', statusValue: '', statusLabel: '', storage: '', location: '', shelfId: '', portableId: '', openRequestId: '' })
 
 export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdit; onClose?: () => void } = {}) {
   const p = usePortal()
@@ -103,6 +113,13 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const savedPhotos = (edit?.photos ?? []).filter((ph) => !removedPhotos.includes(ph.ref))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // piece-tracked item: pieces coming back (keep their serial), tagged with the item they belong
+  // to. `touched` — editing only sends the list (which replaces the saved one) once it's changed.
+  const [returning, setReturning] = useState<{ key: string; ids: string[]; touched: boolean }>({
+    key: edit?.itemId ?? '',
+    ids: (edit?.pieces ?? []).map((x) => x.id).filter(Boolean),
+    touched: false,
+  })
 
   // categories + destinations (warehouse hierarchy + portable units), one-time
   useEffect(() => {
@@ -217,6 +234,12 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const selectedCat = cats.find((c) => c.id === categoryId)
   const selectedItem = items.find((i) => i.id === existingId)
   const trackExpiry = mode === 'new' ? !!selectedCat?.trackExpiry : !!selectedItem?.trackExpiry
+  // piece tracking: a new product in a tracked category is numbered on fulfilment; an existing
+  // tracked item may also name pieces that are coming back. Editing keeps the request's item.
+  const pickItemId = edit ? edit.itemId : existingId
+  const newTracked = mode === 'new' && !!selectedCat?.trackPieces
+  const existingTracked = mode === 'existing' && !!pickItemId && (!!items.find((i) => i.id === pickItemId)?.trackPieces || !!edit?.trackPieces)
+  const returningIds = returning.key === pickItemId ? returning.ids : []
 
   const num = (v: string) => Math.max(0, parseInt(v, 10) || 0)
   const qtyN = num(qty)
@@ -229,12 +252,17 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const lotExpiryValid = !!lotExpiry && (lotExpiry >= today || lotExpiry === edit?.lotExpiry)
   // lot number is optional — only the expiry is required for tracked items
   const lotInvalid = trackExpiry && !lotExpiryValid
+  // tracked: more pieces back than arriving, or too many new numbers at once
+  const tooManyReturning = existingTracked && returningIds.length > qtyN
+  const tooManyNew = (newTracked || existingTracked) && qtyN - (existingTracked ? returningIds.length : 0) > MAX_NEW_PIECES
   // fall back to a lot number derived from the expiry date, e.g. LOT-20260630(-01 on collision risk)
   const lotNumberOrAuto = () => lotNumber.trim() || `LOT-${lotExpiry.replace(/-/g, '')}`
   const invalid =
     qtyN < 1 ||
     !destId ||
     lotInvalid ||
+    tooManyReturning ||
+    tooManyNew ||
     (mode === 'new' ? !productName.trim() || !categoryId : edit ? !productName.trim() : !existingId)
 
   const addPhotos = (files: FileList | null) => {
@@ -257,8 +285,11 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
         ? { storage_type: 'warehouse' as const, shelf_id: Number(destId) }
         : { storage_type: 'portable' as const, portable_storage_id: Number(destId) }
     // lot (expiry-tracked products) + the free-text location note — sent with either body
+    // returning pieces: sent when picked; when editing, only once changed (it replaces the saved list)
+    const sendReturning = existingTracked && (edit ? returning.touched && returning.key === pickItemId : returningIds.length > 0)
     const extras = {
       ...(trackExpiry ? { lot_number: lotNumberOrAuto(), lot_expiry: lotExpiry } : {}),
+      ...(sendReturning ? { piece_ids: returningIds.map(Number) } : {}),
       ...(edit || locationDetails.trim() ? { location_details: locationDetails.trim() } : {}),
     }
     const body =
@@ -384,8 +415,39 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const qtyField = (
     <div>
       <Label hint={onHandInfo != null ? `${onHandInfo} ${t.onHand}` : undefined}>{t.quantity}</Label>
-      <input type="number" min={1} value={qty} onChange={(e) => setQty(e.target.value)} className="rp-input" style={inputBase} />
+      <input type="number" min={1} step={1} value={qty} onChange={(e) => setQty(e.target.value)} className="rp-input" style={{ ...inputBase, border: `1px solid ${tooManyNew || tooManyReturning ? '#C23B3B' : '#E2E9EE'}` }} />
+      {(newTracked || existingTracked) && !tooManyNew && !tooManyReturning && (
+        <div style={{ fontSize: 11.5, color: '#93a6b1', marginTop: 6 }}>
+          {ar ? 'تُرقَّم كل قطعة برقم تسلسلي خاص عند تنفيذ الطلب.' : 'Each piece gets its own serial when the request is fulfilled.'}
+        </div>
+      )}
+      {tooManyNew && (
+        <div style={{ fontSize: 11.5, color: '#C23B3B', marginTop: 6 }}>
+          {ar ? `يمكن ترقيم ${MAX_NEW_PIECES} قطعة كحد أقصى في المرة الواحدة.` : `At most ${MAX_NEW_PIECES} pieces can be numbered at once.`}
+        </div>
+      )}
     </div>
+  )
+  // existing tracked item: which of the arriving pieces are ones that left before
+  const returningBlock = existingTracked && (
+    <SerialPicker
+      key={pickItemId}
+      ar={ar}
+      accent={accent}
+      token={token}
+      params={{ item_id: Number(pickItemId), status: 'checked_out', available: true }}
+      include={edit ? (edit.pieces ?? []).map(asPiece) : []}
+      value={returningIds}
+      max={qtyN}
+      onChange={(ids) => setReturning({ key: pickItemId, ids, touched: true })}
+      title={ar ? 'قطع عائدة (اختياري)' : 'Returning pieces (optional)'}
+      hint={
+        tooManyReturning
+          ? ar ? 'عدد القطع العائدة أكبر من الكمية.' : 'More pieces returning than the quantity.'
+          : ar ? 'تحتفظ القطع العائدة برقمها التسلسلي؛ والباقي يُرقَّم كقطع جديدة.' : 'Returning pieces keep their serial; the rest are numbered as new.'
+      }
+      emptyText={ar ? 'لا توجد قطع مُخرجة لهذا الصنف.' : 'No checked-out pieces for this item.'}
+    />
   )
 
   return (
@@ -425,7 +487,7 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
                     ar={ar}
                     value={categoryId}
                     onChange={setCategoryId}
-                    options={cats.map((c) => ({ id: c.id, label: `${c.name}${c.trackExpiry ? ` · ${t.tracksExpiry}` : ''}` }))}
+                    options={cats.map((c) => ({ id: c.id, label: `${c.name}${c.trackExpiry ? ` · ${t.tracksExpiry}` : ''}${c.trackPieces ? ` · ${ar ? 'تتبّع كل قطعة' : 'Tracks each piece'}` : ''}` }))}
                   />
                 </div>
                 <div style={{ display: 'flex', gap: 12 }}>
@@ -434,7 +496,7 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
                     <input value={color} onChange={(e) => setColor(e.target.value)} className="rp-input" style={inputBase} />
                   </div>
                   <div style={{ flex: 1 }}>
-                    <Label hint={edit ? undefined : t.optional}>{t.serialNumber}</Label>
+                    <Label hint={edit ? undefined : newTracked ? (ar ? 'رمز SKU · اختياري' : 'SKU · optional') : t.optional}>{t.serialNumber}</Label>
                     {edit ? (
                       <div style={readOnly}>{serial || '—'}</div>
                     ) : (
@@ -479,6 +541,7 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
                 </div>
                 )}
                 {qtyField}
+                {returningBlock}
                 {edit && photosBlock}
                 {destBlock}
               </>

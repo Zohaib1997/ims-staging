@@ -14,6 +14,7 @@ import {
 } from '../portal/api'
 import { usePortal } from '../portal/usePortal'
 import SearchSelect from './SearchSelect'
+import SerialPicker from './SerialPicker'
 import Spinner from './Spinner'
 
 // one stock-by-location row of the selected item (drives the source cascade)
@@ -64,6 +65,8 @@ export default function OutboundCreateForm() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [confirmExpiry, setConfirmExpiry] = useState(false) // expired-item check-out confirmation
+  // piece-tracked items: the picked serials, tagged with the item they belong to
+  const [picked, setPicked] = useState<{ key: string; ids: string[] }>({ key: '', ids: [] })
 
   // portable units (with their city), once — the portable flow starts from these
   useEffect(() => {
@@ -115,6 +118,11 @@ export default function OutboundCreateForm() {
 
   const selected = itemOptions.find((i) => i.id === activeItemId)
   const trackExpiry = !!selected?.trackExpiry
+  // tracked piece by piece: the exact serials replace the quantity (and the shelf — pieces of
+  // one check-out may sit on different shelves, and each serial says where it is)
+  const trackPieces = !!selected?.trackPieces
+  const pickKey = `${activeItemId}|${isWarehouse ? '' : unitId}`
+  const pieceIds = picked.key === pickKey ? picked.ids : []
 
   // load the item's detail (lots + where it's stocked) whenever the item changes
   useEffect(() => {
@@ -184,7 +192,9 @@ export default function OutboundCreateForm() {
   const caps = [locCap, lotCap].filter((n): n is number => typeof n === 'number')
   const maxQty = caps.length ? Math.min(...caps) : 0
   const over = !!selected && qtyN > maxQty
-  const invalid = !activeItemId || (!isWarehouse && !unitId) || qtyN < 1 || over || (trackExpiry && !lotIdOnShelf) || (isWarehouse && whStock.length > 0 && !shelfId)
+  const invalid = trackPieces
+    ? !activeItemId || (!isWarehouse && !unitId) || pieceIds.length < 1
+    : !activeItemId || (!isWarehouse && !unitId) || qtyN < 1 || over || (trackExpiry && !lotIdOnShelf) || (isWarehouse && whStock.length > 0 && !shelfId)
 
   // check-out of an expired item is allowed, but needs confirmation. For tracked
   // items the chosen lot's expiry drives it; otherwise the item's nearest expiry.
@@ -198,13 +208,16 @@ export default function OutboundCreateForm() {
     setConfirmExpiry(false)
     setBusy(true)
     setError('')
-    const body = {
-      item_id: Number(activeItemId),
-      quantity: num(qty),
-      // warehouse pulls from the chosen shelf; portable is inferred from the item's unit
-      ...(isWarehouse && shelfId ? { shelf_id: Number(shelfId) } : {}),
-      ...(trackExpiry ? { lot_id: Number(lotIdOnShelf) } : {}),
-    }
+    const body = trackPieces
+      ? // the serials say how many and from where
+        { item_id: Number(activeItemId), piece_ids: pieceIds.map(Number) }
+      : {
+          item_id: Number(activeItemId),
+          quantity: num(qty),
+          // warehouse pulls from the chosen shelf; portable is inferred from the item's unit
+          ...(isWarehouse && shelfId ? { shelf_id: Number(shelfId) } : {}),
+          ...(trackExpiry ? { lot_id: Number(lotIdOnShelf) } : {}),
+        }
     const res = await createOutbound(token, body)
     setBusy(false)
     if (res.ok) {
@@ -298,6 +311,7 @@ export default function OutboundCreateForm() {
             </div>
 
             {isWarehouse &&
+              !trackPieces &&
               whStock.length > 0 && (
                 <>
                   <div>
@@ -315,13 +329,29 @@ export default function OutboundCreateForm() {
                 </>
               )}
 
-            <div style={{ width: 160 }}>
-              <Label hint={selected ? `${maxQty} ${t.onHand}` : undefined}>{t.quantity}</Label>
-              <input type="number" min={1} max={maxQty || undefined} value={qty} onChange={(e) => setQty(e.target.value)} className="rp-input" style={{ ...inputBase, border: `1px solid ${over ? '#C23B3B' : '#E2E9EE'}` }} />
-              {over && <div style={{ fontSize: 11.5, color: '#C23B3B', marginTop: 6 }}>{t.maxExceeded}</div>}
-            </div>
+            {trackPieces ? (
+              <SerialPicker
+                key={pickKey}
+                ar={ar}
+                accent={accent}
+                token={token}
+                params={{ item_id: Number(activeItemId), status: 'in_storage', available: true }}
+                filter={isWarehouse ? undefined : (x) => !x.portableId || x.portableId === unitId}
+                value={pieceIds}
+                onChange={(ids) => setPicked({ key: pickKey, ids })}
+                title={ar ? 'القطع المراد إخراجها' : 'Pieces to check out'}
+                hint={ar ? 'الكمية هي عدد القطع المحددة.' : 'The quantity is the number of pieces picked.'}
+                emptyText={ar ? 'لا توجد قطع متاحة — قد تكون كلها على طلبات مفتوحة.' : 'No pieces available — they may all be on open requests.'}
+              />
+            ) : (
+              <div style={{ width: 160 }}>
+                <Label hint={selected ? `${maxQty} ${t.onHand}` : undefined}>{t.quantity}</Label>
+                <input type="number" min={1} max={maxQty || undefined} value={qty} onChange={(e) => setQty(e.target.value)} className="rp-input" style={{ ...inputBase, border: `1px solid ${over ? '#C23B3B' : '#E2E9EE'}` }} />
+                {over && <div style={{ fontSize: 11.5, color: '#C23B3B', marginTop: 6 }}>{t.maxExceeded}</div>}
+              </div>
+            )}
 
-            {trackExpiry && (
+            {trackExpiry && !trackPieces && (
               <div>
                 <Label hint={ar ? 'أي دفعة تُسحب' : 'which batch to pull'}>{t.colLot}</Label>
                 <SearchSelect

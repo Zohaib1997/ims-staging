@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { MON, REQSTATUS, STATUS, type ItemStatus, type RequestStatus } from '../../portal/data'
-import { getCatalogItem, normalizeItem, type ItemDetail as ItemDetailData } from '../../portal/api'
+import { getCatalogItem, getPieces, normalizePieces, normalizeItem, type ItemDetail as ItemDetailData, type PiecesPage } from '../../portal/api'
+import Pagination from '../Pagination'
 import { usePortal } from '../../portal/usePortal'
 import { IconCatalog, IconClock, IconPinSmall, IconTrash } from '../../portal/icons'
 
@@ -176,7 +177,125 @@ function PhotoGallery({ photos, tileBg, tileColor }: { photos: string[]; tileBg:
   )
 }
 
+const SERIALS_PAGE = 25
+
+// The numbered pieces of a piece-tracked item: searchable, filterable by status, paged by the server.
+function ItemSerials({ ar, token, itemId }: { ar: boolean; token: string; itemId: string }) {
+  const [status, setStatus] = useState<'' | 'in_storage' | 'checked_out'>('')
+  const [q, setQ] = useState('')
+  const [page, setPage] = useState(1)
+  const key = `${itemId}|${status}|${q.trim()}|${page}`
+  const [fetched, setFetched] = useState<{ key: string; data: PiecesPage | null; error: string } | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    const [id, st, search, pg] = key.split('|')
+    const timer = setTimeout(async () => {
+      const res = await getPieces(token, { item_id: Number(id), ...(st ? { status: st as 'in_storage' | 'checked_out' } : {}), search, page: Number(pg), page_size: SERIALS_PAGE })
+      if (cancelled) return
+      const data = res.ok ? normalizePieces(res.data) : null
+      if (!data) console.error('[ItemDetail] inventory/pieces failed', res.status, res.error ?? res.data)
+      setFetched({ key, data, error: data ? '' : res.error || 'Unrecognised serial data' })
+    }, 250)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [token, key])
+  // keep the last page on screen while the next loads
+  const shown = fetched?.data ?? null
+  const loading = !fetched || fetched.key !== key
+  const GRID = 'minmax(0,1.1fr) 120px minmax(0,1.6fr) 110px'
+  const tabs: { id: typeof status; label: string }[] = [
+    { id: '', label: ar ? 'الكل' : 'All' },
+    { id: 'in_storage', label: ar ? 'في المخزن' : 'In storage' },
+    { id: 'checked_out', label: ar ? 'مُخرجة' : 'Checked out' },
+  ]
+  const badge = (v: string) => (v === 'checked_out' ? { bg: '#FBEFD8', color: '#A9690A' } : { bg: '#E3F3EB', color: '#0F7A52' })
+
+  return (
+    <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: 22, marginTop: 24 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 14, flexWrap: 'wrap' }}>
+        <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>
+          {ar ? 'الأرقام التسلسلية' : 'Serials'}
+          {shown && <span style={{ fontWeight: 600, color: '#93a6b1', fontSize: 13 }}> · {shown.total}</span>}
+        </h3>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: 4, background: '#F1F5F7', borderRadius: 9, padding: 3 }}>
+            {tabs.map((tb) => (
+              <button
+                key={tb.id || 'all'}
+                onClick={() => { setStatus(tb.id); setPage(1) }}
+                style={{ border: 'none', background: status === tb.id ? '#fff' : 'transparent', boxShadow: status === tb.id ? '0 1px 2px rgba(0,0,0,0.08)' : 'none', color: status === tb.id ? '#1c3a4a' : '#6c8392', fontSize: 12, fontWeight: 600, padding: '6px 11px', borderRadius: 7, cursor: 'pointer' }}
+              >
+                {tb.label}
+              </button>
+            ))}
+          </div>
+          <input
+            value={q}
+            onChange={(e) => { setQ(e.target.value); setPage(1) }}
+            placeholder={ar ? 'ابحث برقم تسلسلي…' : 'Search serial…'}
+            style={{ height: 34, border: '1px solid #E2E9EE', borderRadius: 8, padding: '0 11px', fontSize: 12.5, outline: 'none', width: 170 }}
+          />
+        </div>
+      </div>
+      <div style={{ border: '1px solid #EDF1F4', borderRadius: 11, overflow: 'hidden', opacity: loading && shown ? 0.6 : 1, transition: 'opacity .15s' }}>
+        <div style={{ overflowX: 'auto' }}>
+          <div style={{ minWidth: 560 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '10px 16px', background: '#F6F9FB', borderBottom: '1px solid #EDF1F4', fontSize: 11, fontWeight: 700, letterSpacing: '.4px', textTransform: 'uppercase', color: '#8195a1' }}>
+              <span>{ar ? 'الرقم التسلسلي' : 'Serial'}</span>
+              <span>{ar ? 'الحالة' : 'Status'}</span>
+              <span>{ar ? 'الموقع' : 'Location'}</span>
+              <span>{ar ? 'طلب مفتوح' : 'Open request'}</span>
+            </div>
+            {!shown && loading ? (
+              [0, 1, 2].map((i) => (
+                <div key={i} style={{ padding: '13px 16px', borderBottom: '1px solid #F2F5F7' }}>
+                  <span className="rp-skel" style={{ display: 'block', height: 12, width: `${60 - i * 10}%` }} />
+                </div>
+              ))
+            ) : !shown ? (
+              <div style={{ padding: '18px 16px', fontSize: 12.5, color: '#C23B3B' }}>{(ar ? 'تعذّر تحميل الأرقام التسلسلية · ' : "Couldn't load serials · ") + (fetched?.error ?? '')}</div>
+            ) : shown.pieces.length === 0 ? (
+              <div style={{ padding: '18px 16px', fontSize: 12.5, color: '#9aabb6' }}>{ar ? 'لا توجد قطع' : 'No pieces'}</div>
+            ) : (
+              shown.pieces.map((x) => {
+                const b = badge(x.statusValue)
+                return (
+                  <div key={x.id} style={{ display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '11px 16px', borderBottom: '1px solid #F2F5F7', alignItems: 'center' }}>
+                    <span style={{ fontSize: 13, fontWeight: 700, color: '#1c3a4a', fontVariantNumeric: 'tabular-nums' }}>{x.serial}</span>
+                    <span>
+                      <span style={{ fontSize: 11, fontWeight: 600, padding: '3px 9px', borderRadius: 999, background: b.bg, color: b.color, whiteSpace: 'nowrap' }}>{x.statusLabel || '—'}</span>
+                    </span>
+                    {/* a checked-out piece shows where it was last stored */}
+                    <span title={x.location} style={{ fontSize: 12.5, color: x.statusValue === 'checked_out' ? '#93a6b1' : '#5b7280', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {x.location || '—'}
+                    </span>
+                    <span style={{ fontSize: 12.5, color: '#5b7280' }}>{x.openRequestId ? `#${x.openRequestId}` : '—'}</span>
+                  </div>
+                )
+              })
+            )}
+          </div>
+        </div>
+        {shown && shown.totalPages > 1 && (
+          <Pagination
+            page={shown.page - 1}
+            pageCount={shown.totalPages}
+            total={shown.total}
+            start={(shown.page - 1) * shown.pageSize}
+            end={(shown.page - 1) * shown.pageSize + shown.pieces.length}
+            onPage={(pp) => setPage(pp + 1)}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
 interface View {
+  sku: string
+  trackPieces: boolean
   code: string
   name: string
   category: string
@@ -253,6 +372,8 @@ export default function ItemDetail() {
     const ss = statusStyle(remote.statusValue)
     category = remote.category
     view = {
+      sku: remote.sku,
+      trackPieces: remote.trackPieces,
       code: remote.code || remote.id,
       name: remote.name,
       category: remote.category,
@@ -295,6 +416,8 @@ export default function ItemDetail() {
     const st = statusOf(itm.status)
     category = itm.cat
     view = {
+      sku: '',
+      trackPieces: false,
       code: itm.id,
       name: ar ? itm.nameAr : itm.nameEn,
       category: catLabel(itm.cat),
@@ -400,6 +523,7 @@ export default function ItemDetail() {
             <div>
               <div style={{ fontSize: 12.5, color: '#93a6b1', fontWeight: 600, letterSpacing: '.3px' }}>
                 {view.code} · {view.category || '—'}
+                {view.sku && view.sku !== view.code && <> · SKU {view.sku}</>}
               </div>
               <h1 style={{ fontSize: 26, fontWeight: 700, margin: '6px 0 0' }}>{view.name}</h1>
             </div>
@@ -504,6 +628,8 @@ export default function ItemDetail() {
           </div>
         </div>
       )}
+
+      {view.trackPieces && remoteMode && token && state.selectedItemId && <ItemSerials key={state.selectedItemId} ar={ar} token={token} itemId={state.selectedItemId} />}
 
       <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: 22, marginTop: 24 }}>
         <h3 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 16px' }}>{t.itemActivity}</h3>
