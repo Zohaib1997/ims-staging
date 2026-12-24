@@ -222,7 +222,7 @@ export default function OutboundCreateForm() {
     setBusy(false)
     if (res.ok) {
       p.closeRequestModal()
-      p.toast(ar ? 'تم رفع طلب الإخراج' : 'Check-out request raised')
+      p.toast(ar ? 'تم رفع طلب التسليم' : 'Check-out request raised')
       p.go('outbound')
       p.refreshData()
     } else {
@@ -339,7 +339,7 @@ export default function OutboundCreateForm() {
                 filter={isWarehouse ? undefined : (x) => !x.portableId || x.portableId === unitId}
                 value={pieceIds}
                 onChange={(ids) => setPicked({ key: pickKey, ids })}
-                title={ar ? 'القطع المراد إخراجها' : 'Pieces to check out'}
+                title={ar ? 'القطع المراد تسليمها' : 'Pieces to check out'}
                 hint={ar ? 'الكمية هي عدد القطع المحددة.' : 'The quantity is the number of pieces picked.'}
                 emptyText={ar ? 'لا توجد قطع متاحة — قد تكون كلها على طلبات مفتوحة.' : 'No pieces available — they may all be on open requests.'}
               />
@@ -383,12 +383,12 @@ export default function OutboundCreateForm() {
             </div>
             <p style={{ fontSize: 13.5, color: '#5b7280', lineHeight: 1.55, margin: '0 0 20px' }}>
               {ar
-                ? 'هذا الصنف منتهي الصلاحية. هل تريد المتابعة بإخراجه؟'
+                ? 'هذا الصنف منتهي الصلاحية. هل تريد المتابعة بتسليمه؟'
                 : 'This item is expired. Do you still want to check it out?'}
             </p>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
               <button onClick={() => setConfirmExpiry(false)} style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#1c3a4a', fontWeight: 600, fontSize: 13.5, padding: '10px 18px', borderRadius: 10, cursor: 'pointer' }}>{t.cancel}</button>
-              <button onClick={doSubmit} disabled={busy} style={{ border: 'none', background: '#C23B3B', color: '#fff', fontWeight: 700, fontSize: 13.5, padding: '10px 18px', borderRadius: 10, cursor: busy ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8 }}>{busy && <Spinner />}{ar ? 'إخراج على أي حال' : 'Check out anyway'}</button>
+              <button onClick={doSubmit} disabled={busy} style={{ border: 'none', background: '#C23B3B', color: '#fff', fontWeight: 700, fontSize: 13.5, padding: '10px 18px', borderRadius: 10, cursor: busy ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8 }}>{busy && <Spinner />}{ar ? 'تسليم على أي حال' : 'Check out anyway'}</button>
             </div>
           </div>
         </div>

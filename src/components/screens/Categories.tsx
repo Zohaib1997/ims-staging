@@ -310,7 +310,7 @@ export default function Categories() {
             <h3 style={{ fontSize: 17, fontWeight: 700, margin: '0 0 10px' }}>{ar ? 'تشغيل تتبّع كل قطعة؟' : 'Turn on piece tracking?'}</h3>
             <ul style={{ fontSize: 13.5, color: '#5b7280', lineHeight: 1.55, margin: '0 0 20px', paddingInlineStart: 18 }}>
               <li>{ar ? 'سيُعطى كل المخزون الموجود في هذه الفئة أرقامًا تسلسلية الآن.' : 'All stock already on hand in this category is numbered now.'}</li>
-              <li>{ar ? 'تتطلب عمليات الإخراج والنقل اختيار القطع بأرقامها.' : 'Check-outs and transfers must then name the exact pieces.'}</li>
+              <li>{ar ? 'تتطلب عمليات التسليم والنقل اختيار القطع بأرقامها.' : 'Check-outs and transfers must then name the exact pieces.'}</li>
               <li>{ar ? 'لا يمكن إيقافه بعد ترقيم القطع.' : "It can't be turned off once the category has numbered pieces."}</li>
             </ul>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>

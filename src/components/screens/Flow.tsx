@@ -302,7 +302,7 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
   const liveRows: FlowRow[] = using
     ? remote!.rows.map((r) => {
         const meta = REQSTATUS[(r.statusValue as RequestStatus) in REQSTATUS ? (r.statusValue as RequestStatus) : 'pending']
-        const sg = storageBadge(/portab|محمول/i.test(r.storage))
+        const sg = storageBadge(/portab|محمول|متنقل/i.test(r.storage))
         return {
           key: r.id || r.reference,
           id: r.reference,
@@ -325,7 +325,7 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
           live: true,
           numId: r.id,
           actionable: r.statusValue === 'pending' || r.statusValue === 'approved',
-          portable: /portab|محمول/i.test(r.storage),
+          portable: /portab|محمول|متنقل/i.test(r.storage),
           rejected: r.statusValue === 'rejected',
           barcode: inboundBarcode(serialFor(r), r.product === '—' ? '' : r.product, r.qty, r.reference),
           photos: r.photos,

@@ -137,7 +137,7 @@ export default function Catalog() {
         category: it.category,
         location: it.location,
         city: it.city,
-        portable: /portab|محمول/i.test(it.storage),
+        portable: /portab|محمول|متنقل/i.test(it.storage),
         qty: String(it.qty),
         uom: it.uom,
         open: it.id ? () => p.openItem(it.id, true) : undefined,

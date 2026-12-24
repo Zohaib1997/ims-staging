@@ -779,7 +779,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
       itemId = it.id
       req = { id, type: 'retrieve', itemId: it.id, qty, fromLoc: it.loc, role: s.role, status: 'pending', createdAt: now() }
       enAct = `Check-out requested · ${it.nameEn} ×${qty}`
-      arAct = `طلب إخراج · ${it.nameAr} ×${qty}`
+      arAct = `طلب تسليم · ${it.nameAr} ×${qty}`
     } else if (flow === 'transfers') {
       const it = s.items.find((i) => i.id === s.reqItem)
       if (!it) return
@@ -795,7 +795,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
       itemId = it.id
       req = { id, type: 'retrieve', itemId: it.id, qty, fromLoc: it.loc, role: s.role, status: 'pending', createdAt: now() }
       enAct = `Check-out requested · ${it.nameEn} ×${qty}`
-      arAct = `طلب إخراج · ${it.nameAr} ×${qty}`
+      arAct = `طلب تسليم · ${it.nameAr} ×${qty}`
     }
 
     req.txnDate = s.reqDate ? fmtISO(s.reqDate) : now().split(',')[0]
@@ -906,7 +906,7 @@ export function usePortalState(defaultLang: Lang = 'en') {
         }))
         if (it) {
           if (req.type === 'store') { auditEn = `Checked in · ${it.nameEn} ×${qty}`; auditAr = `استلام · ${it.nameAr} ×${qty}` }
-          else if (req.type === 'retrieve') { auditEn = `Checked out · ${it.nameEn} ×${qty}`; auditAr = `إخراج · ${it.nameAr} ×${qty}` }
+          else if (req.type === 'retrieve') { auditEn = `Checked out · ${it.nameEn} ×${qty}`; auditAr = `تسليم · ${it.nameAr} ×${qty}` }
           else if (req.type === 'transfer') { auditEn = `Transferred · ${it.nameEn} → ${unitName(req.toLoc)}`; auditAr = `نقل · ${it.nameAr} ← ${unitName(req.toLoc)}` }
         }
       }

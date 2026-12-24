@@ -252,7 +252,7 @@ export default function Reports() {
   const livePieceStatusOpts = [
     { id: 'all', label: t.allStatuses },
     { id: 'in_storage', label: ar ? 'في المخزن' : 'In storage' },
-    { id: 'checked_out', label: ar ? 'مُخرجة' : 'Checked out' },
+    { id: 'checked_out', label: ar ? 'مُسلَّمة' : 'Checked out' },
   ]
   const liveReqStatusOpts = [{ id: 'all', label: t.allStatuses }, ...(Object.keys(REQSTATUS) as RequestStatus[]).filter((s) => s !== 'pending' && s !== 'approved').map((s) => ({ id: s, label: REQSTATUS[s][ar ? 'ar' : 'en'] }))]
   const recordCount = usingRemote ? remote!.count : rows.length
@@ -302,7 +302,8 @@ export default function Reports() {
                 <div role="tablist" style={{ display: 'flex', gap: 4, background: '#F1F5F7', borderRadius: 10, padding: 3, height: 42, boxSizing: 'border-box' }}>
                   {([
                     ['inventory', ar ? 'المخزون' : 'Inventory'],
-                    ['pieces', ar ? 'الأرقام التسلسلية' : 'Serials'],
+                    // one row per MSKU (piece serial), with its status: in storage / checked out
+                    ['pieces', ar ? 'الأرقام التسلسلية (MSKU)' : 'Serials (MSKU)'],
                   ] as [DatasetKey, string][]).map(([id, label]) => (
                     <button
                       key={id}

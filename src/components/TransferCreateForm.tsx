@@ -368,7 +368,7 @@ export default function TransferCreateForm() {
     }
   }
 
-  const noUnits = units.length === 0 ? (ar ? 'لا توجد وحدات محمولة' : 'No portable units') : '—'
+  const noUnits = units.length === 0 ? (ar ? 'لا توجد وحدات متنقلة' : 'No portable units') : '—'
 
   return (
     <div onClick={p.closeRequestModal} style={{ position: 'fixed', inset: 0, background: 'rgba(11,42,59,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, backdropFilter: 'blur(2px)' }}>

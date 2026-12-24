@@ -446,7 +446,7 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
           ? ar ? 'عدد القطع العائدة أكبر من الكمية.' : 'More pieces returning than the quantity.'
           : ar ? 'تحتفظ القطع العائدة برقمها التسلسلي؛ والباقي يُرقَّم كقطع جديدة.' : 'Returning pieces keep their serial; the rest are numbered as new.'
       }
-      emptyText={ar ? 'لا توجد قطع مُخرجة لهذا الصنف.' : 'No checked-out pieces for this item.'}
+      emptyText={ar ? 'لا توجد قطع مُسلَّمة لهذا الصنف.' : 'No checked-out pieces for this item.'}
     />
   )
 

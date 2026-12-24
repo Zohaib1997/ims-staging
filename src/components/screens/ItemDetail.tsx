@@ -208,7 +208,7 @@ function ItemSerials({ ar, token, itemId }: { ar: boolean; token: string; itemId
   const tabs: { id: typeof status; label: string }[] = [
     { id: '', label: ar ? 'الكل' : 'All' },
     { id: 'in_storage', label: ar ? 'في المخزن' : 'In storage' },
-    { id: 'checked_out', label: ar ? 'مُخرجة' : 'Checked out' },
+    { id: 'checked_out', label: ar ? 'مُسلَّمة' : 'Checked out' },
   ]
   const badge = (v: string) => (v === 'checked_out' ? { bg: '#FBEFD8', color: '#A9690A' } : { bg: '#E3F3EB', color: '#0F7A52' })
 
@@ -362,7 +362,7 @@ export default function ItemDetail() {
   const statusStyle = (val: string) =>
     STATUS[val as ItemStatus] ? { color: STATUS[val as ItemStatus].color, bg: STATUS[val as ItemStatus].bg } : { color: '#5b7280', bg: '#EEF3F6' }
   const actTypeLabel = (type: string) =>
-    ({ inbound: ar ? 'استلام' : 'Check-in', outbound: ar ? 'إخراج' : 'Check-out', transfer: ar ? 'نقل' : 'Transfer', writeoff: ar ? 'إتلاف' : 'Write-off' }[type] || type || '—')
+    ({ inbound: ar ? 'استلام' : 'Check-in', outbound: ar ? 'تسليم' : 'Check-out', transfer: ar ? 'نقل' : 'Transfer', writeoff: ar ? 'إتلاف' : 'Write-off' }[type] || type || '—')
 
   // ---- build the view from remote or demo ----
   let view: View | null = null
@@ -387,7 +387,7 @@ export default function ItemDetail() {
       location: remote.location || '—',
       custodian: remote.custodian || '—',
       last: fmtDate(remote.lastMovement),
-      portable: /portab|محمول/i.test(remote.storage),
+      portable: /portab|محمول|متنقل/i.test(remote.storage),
       photos: remote.photos,
       stockByLocation: remote.stockByLocation
         .filter((l) => l.qty > 0)

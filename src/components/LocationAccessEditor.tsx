@@ -71,7 +71,7 @@ export default function LocationAccessEditor({
             <CheckList
               ar={ar}
               accent={accent}
-              title={ar ? 'وحدات التخزين المحمولة' : 'Portable storage'}
+              title={ar ? 'وحدات التخزين المتنقلة' : 'Portable storage'}
               options={units}
               selected={value.portableIds}
               onChange={(portableIds) => onChange({ ...value, portableIds })}

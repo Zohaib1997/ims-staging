@@ -424,7 +424,13 @@ export async function exportReport(
     const cd = res.headers.get('content-disposition') || ''
     const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd)
     const filename = m ? decodeURIComponent(m[1]) : ''
-    return { ok: true, blob: await res.blob(), filename }
+    // The CSV is UTF-8 without a byte-order mark, so Excel reads it as Windows-1252 and shows
+    // "·" as "Â·" (and garbles Arabic). Prepend the BOM when it's missing.
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    const hasBom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+    const type = ct.includes('csv') ? 'text/csv;charset=utf-8' : ct
+    const blob = new Blob(hasBom || !ct.includes('csv') ? [bytes] : [new Uint8Array([0xef, 0xbb, 0xbf]), bytes], { type })
+    return { ok: true, blob, filename }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : 'Network error' }
   }
