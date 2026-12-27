@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { getAllPieces, getMskuHistory, normalizeMskuHistory, type MskuHistory, type PieceRef } from '../portal/api'
+import { printBarcodes } from '../portal/barcode'
 import SerialPicker from './SerialPicker'
 import Spinner from './Spinner'
 
@@ -71,6 +72,10 @@ export function RequestSerialsModal({
     }
   }
 
+  const [blocked, setBlocked] = useState(false)
+  const printAll = () => setBlocked(!printBarcodes(serials.map((sn) => ({ value: sn, lines: [product, reference] })), `${reference} · ${serials.length}`))
+  const btn = { border: '1px solid #D7E0E6', background: '#fff', color: '#1c3a4a', fontSize: 12, fontWeight: 600, padding: '6px 11px', borderRadius: 8, cursor: 'pointer', flexShrink: 0 } as const
+
   return (
     <Shell onClose={onClose} title={`${ar ? 'الأرقام التسلسلية' : 'Serials'} · ${reference}`} sub={`${product} · ${count} ${ar ? 'قطعة' : count === 1 ? 'piece' : 'pieces'}`}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 10 }}>
@@ -85,11 +90,18 @@ export function RequestSerialsModal({
           ) : null}
         </span>
         {serials.length > 0 && (
-          <button onClick={copy} style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#1c3a4a', fontSize: 12, fontWeight: 600, padding: '6px 11px', borderRadius: 8, cursor: 'pointer', flexShrink: 0 }}>
-            {copied ? (ar ? 'تم النسخ' : 'Copied') : ar ? 'نسخ الكل' : 'Copy all'}
-          </button>
+          <span style={{ display: 'inline-flex', gap: 6, flexShrink: 0 }}>
+            <button onClick={copy} style={btn}>
+              {copied ? (ar ? 'تم النسخ' : 'Copied') : ar ? 'نسخ الكل' : 'Copy all'}
+            </button>
+            {/* one sticker per MSKU; waits for the full list so none is missed */}
+            <button onClick={printAll} disabled={loadingMore} style={{ ...btn, cursor: loadingMore ? 'wait' : 'pointer', opacity: loadingMore ? 0.6 : 1 }}>
+              {ar ? `طباعة الملصقات (${serials.length})` : `Print stickers (${serials.length})`}
+            </button>
+          </span>
         )}
       </div>
+      {blocked && <div style={{ fontSize: 12, color: '#C23B3B', marginBottom: 8 }}>{ar ? 'اسمح بالنوافذ المنبثقة للطباعة' : 'Allow pop-ups to print'}</div>}
       <div style={{ border: '1px solid #E8EEF2', borderRadius: 10, maxHeight: 320, overflowY: 'auto', padding: '8px 12px', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '4px 12px' }}>
         {serials.length === 0 ? (
           <span style={{ fontSize: 12.5, color: '#9aabb6' }}>{ar ? 'لا توجد أرقام تسلسلية' : 'No serials'}</span>
@@ -219,6 +231,14 @@ export function MskuHistoryModal({ ar, token, pieceId, msku, onClose }: { ar: bo
               <div style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a', marginTop: 3 }}>{h.location || '—'}</div>
             </div>
           </div>
+          {(h.msku || msku) && (
+            <button
+              onClick={() => printBarcodes([{ value: h.msku || msku, lines: [h.product, h.sku && `SKU ${h.sku}`].filter(Boolean) }])}
+              style={{ border: '1px solid #D7E0E6', background: '#fff', color: '#1c3a4a', fontSize: 12, fontWeight: 600, padding: '6px 11px', borderRadius: 8, cursor: 'pointer', margin: '-4px 0 16px' }}
+            >
+              {ar ? 'طباعة الملصق' : 'Print sticker'}
+            </button>
+          )}
           <h3 style={{ fontSize: 14, fontWeight: 700, margin: '0 0 10px' }}>{ar ? 'الحركات' : 'Movements'}</h3>
           {h.movements.length === 0 ? (
             <div style={{ fontSize: 12.5, color: '#9aabb6' }}>{ar ? 'لا توجد حركات مسجلة بعد.' : 'No movements recorded yet.'}</div>

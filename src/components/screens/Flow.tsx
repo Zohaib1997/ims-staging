@@ -1,10 +1,10 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { MON, REQSTATUS, ROLES, type FlowKey, type RequestStatus } from '../../portal/data'
-import { fulfillRequest, getCatalog, getInbound, getLocations, getOutbound, getTransfers, normalizeCatalog, normalizeFlowList, normalizeLocations, piecesOf, rejectRequest, type FlowListPage, type FlowRowData, type SavedPhoto } from '../../portal/api'
+import { fulfillRequest, getAllPieces, getCatalog, getInbound, getLocations, getOutbound, getTransfers, normalizeCatalog, normalizeFlowList, normalizeLocations, piecesOf, rejectRequest, type FlowListPage, type FlowRowData, type SavedPhoto } from '../../portal/api'
 import { usePortal } from '../../portal/usePortal'
 import { IconCamera, IconInbound, IconOutbound, IconPencil, IconPlus, IconPrinter, IconSearch, IconSwap } from '../../portal/icons'
 import InboundPhotosModal, { type PhotoTarget } from '../InboundPhotosModal'
-import { inboundBarcode, printBarcode } from '../../portal/barcode'
+import { inboundBarcode, openPrintWindow, printBarcode, printLabels } from '../../portal/barcode'
 import InboundCreateForm, { type InboundEdit } from '../InboundCreateForm'
 import Pagination from '../Pagination'
 import { FulfilPiecesModal, RequestSerialsModal } from '../RequestSerials'
@@ -233,8 +233,28 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
     cursor: busy ? 'wait' : 'pointer', opacity: busy ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
   })
   const grid = isInbound ? GRID_INBOUND : GRID
-  const print = (row: FlowRow) => {
-    if (!printBarcode(row.barcode, [row.product, row.id])) p.toast(ar ? 'اسمح بالنوافذ المنبثقة للطباعة' : 'Allow pop-ups to print')
+  const popupBlocked = () => p.toast(ar ? 'اسمح بالنوافذ المنبثقة للطباعة' : 'Allow pop-ups to print')
+  const print = async (row: FlowRow) => {
+    // items tracked piece by piece: one sticker per MSKU (the asset code itself is the barcode)
+    if (row.trackPieces && token) {
+      const w = openPrintWindow() // opened before the await, or the browser blocks it
+      if (!w) return popupBlocked()
+      const first = row.src?.pieces ?? []
+      const list =
+        first.length >= row.pieceCount && first.length > 0
+          ? first.map((x) => x.serial)
+          : (await getAllPieces(token, { request_id: Number(row.numId) })).pieces.map((x) => x.serial)
+      const serials = list.filter(Boolean)
+      if (serials.length) {
+        printLabels(w, serials.map((sn) => ({ value: sn, lines: [row.product, row.id] })), `${row.id} · ${serials.length}`)
+        return
+      }
+      // no codes yet (auto-generated codes are created on fulfil): say so and print the request label
+      p.toast(ar ? 'تُطبع ملصقات الأصول بعد إنشاء الرموز (عند التنفيذ)' : 'Asset stickers print once the codes exist (on fulfil)')
+      printLabels(w, [{ value: row.barcode, lines: [row.product, row.id] }], row.barcode)
+      return
+    }
+    if (!printBarcode(row.barcode, [row.product, row.id])) popupBlocked()
   }
 
   const flowMeta: Record<FlowKey, { title: string; sub: string; createLabel: string; tint: string; color: string; icon: ReactNode; product: string; detail: string }> = {
