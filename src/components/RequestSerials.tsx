@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { getAllPieces, type PieceRef } from '../portal/api'
+import { getAllPieces, getMskuHistory, normalizeMskuHistory, type MskuHistory, type PieceRef } from '../portal/api'
 import SerialPicker from './SerialPicker'
 import Spinner from './Spinner'
 
@@ -167,6 +167,82 @@ export function FulfilPiecesModal({
           {ar ? 'تنفيذ' : 'Fulfil'}
         </button>
       </div>
+    </Shell>
+  )
+}
+
+// One asset (MSKU): where it is now and every movement, newest first (recorded from backend 1.0 on)
+export function MskuHistoryModal({ ar, token, pieceId, msku, onClose }: { ar: boolean; token: string; pieceId: string; msku: string; onClose: () => void }) {
+  const [res, setRes] = useState<{ data: MskuHistory | null; error: string } | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const r = await getMskuHistory(token, pieceId ? { piece_id: Number(pieceId) } : { msku })
+      if (cancelled) return
+      const data = r.ok ? normalizeMskuHistory(r.data) : null
+      if (!data) console.error('[MSKU] history failed', r.status, r.error ?? r.data)
+      setRes({ data, error: data ? '' : r.error || 'Unrecognised history data' })
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [token, pieceId, msku])
+  const h = res?.data
+  const fmt = (iso: string) => {
+    if (!iso) return ''
+    // dates are UTC without a zone marker
+    const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso}Z`)
+    return isNaN(d.getTime()) ? iso : d.toLocaleString(ar ? 'ar-SA' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+  }
+  const dot = (type: string) =>
+    ({ check_in: '#0F7A52', return: '#6A4BA8', check_out: '#A9690A', transfer: '#2C6BA8' } as Record<string, string>)[type] || '#5b7280'
+
+  return (
+    <Shell onClose={onClose} title={msku || `#${pieceId}`} sub={h ? [h.product, h.sku && `SKU ${h.sku}`, h.category].filter(Boolean).join(' · ') : ar ? 'سجل الأصل' : 'Asset history'}>
+      {!res ? (
+        [0, 1, 2].map((i) => <span key={i} className="rp-skel" style={{ display: 'block', height: 14, margin: '10px 0', width: `${75 - i * 15}%` }} />)
+      ) : !h ? (
+        <div style={{ fontSize: 12.5, color: '#C23B3B' }}>{(ar ? 'تعذّر تحميل السجل · ' : "Couldn't load the history · ") + res.error}</div>
+      ) : (
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1, background: '#E8EEF2', border: '1px solid #E8EEF2', borderRadius: 10, overflow: 'hidden', marginBottom: 16 }}>
+            <div style={{ background: '#fff', padding: '10px 12px' }}>
+              <div style={{ fontSize: 11, color: '#93a6b1', fontWeight: 600 }}>{ar ? 'الحالة' : 'Status'}</div>
+              <div style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a', marginTop: 3 }}>{h.statusLabel || '—'}</div>
+            </div>
+            <div style={{ background: '#fff', padding: '10px 12px' }}>
+              <div style={{ fontSize: 11, color: '#93a6b1', fontWeight: 600 }}>{ar ? 'طلب مفتوح' : 'Open request'}</div>
+              <div style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a', marginTop: 3 }}>{h.openRequestId ? `#${h.openRequestId}` : '—'}</div>
+            </div>
+            <div style={{ background: '#fff', padding: '10px 12px', gridColumn: '1 / -1' }}>
+              <div style={{ fontSize: 11, color: '#93a6b1', fontWeight: 600 }}>{h.statusValue === 'checked_out' ? (ar ? 'آخر موقع' : 'Last stored at') : ar ? 'الموقع' : 'Location'}</div>
+              <div style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a', marginTop: 3 }}>{h.location || '—'}</div>
+            </div>
+          </div>
+          <h3 style={{ fontSize: 14, fontWeight: 700, margin: '0 0 10px' }}>{ar ? 'الحركات' : 'Movements'}</h3>
+          {h.movements.length === 0 ? (
+            <div style={{ fontSize: 12.5, color: '#9aabb6' }}>{ar ? 'لا توجد حركات مسجلة بعد.' : 'No movements recorded yet.'}</div>
+          ) : (
+            h.movements.map((m, i) => (
+              <div key={i} style={{ display: 'flex', gap: 11, paddingBottom: 13 }}>
+                <span style={{ width: 10, height: 10, borderRadius: '50%', background: dot(m.type), marginTop: 4, flexShrink: 0 }} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: '#1c3a4a' }}>
+                    {m.typeLabel}
+                    {m.reference && <span style={{ fontWeight: 500, color: '#93a6b1' }}> · {m.reference}</span>}
+                  </div>
+                  {(m.from || m.to) && (
+                    <div style={{ fontSize: 12, color: '#5b7280', marginTop: 2 }}>
+                      {m.from && m.to ? `${m.from} → ${m.to}` : m.to || m.from}
+                    </div>
+                  )}
+                  <div style={{ fontSize: 11.5, color: '#93a6b1', marginTop: 2 }}>{[fmt(m.date), m.by].filter(Boolean).join(' · ')}</div>
+                </div>
+              </div>
+            ))
+          )}
+        </>
+      )}
     </Shell>
   )
 }

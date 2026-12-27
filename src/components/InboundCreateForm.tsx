@@ -21,6 +21,8 @@ import { usePortal } from '../portal/usePortal'
 import { IconPlus } from '../portal/icons'
 import SearchSelect from './SearchSelect'
 import SerialPicker from './SerialPicker'
+import MskuEntry from './MskuEntry'
+import { MSKU_GENERATE, useMskuCheck, type MskuState } from './useMskuCheck'
 import Spinner from './Spinner'
 
 interface ShelfOpt {
@@ -120,6 +122,19 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
     ids: (edit?.pieces ?? []).map((x) => x.id).filter(Boolean),
     touched: false,
   })
+
+  // piece-tracked: the assets' own codes (scan / type / import), or generated on fulfilment.
+  // Editing starts from the codes already on the request and only sends the list once changed.
+  const [msku, setMskuRaw] = useState<MskuState>(() =>
+    edit?.pieces.length
+      ? { mode: 'scan', codes: edit.pieces.map((x) => x.serial).filter(Boolean), rows: [], auto: edit.pieces.length < edit.qty, filename: '' }
+      : MSKU_GENERATE,
+  )
+  const [mskuTouched, setMskuTouched] = useState(false)
+  const setMsku = (next: MskuState) => {
+    setMskuRaw(next)
+    setMskuTouched(true)
+  }
 
   // categories + destinations (warehouse hierarchy + portable units), one-time
   useEffect(() => {
@@ -239,7 +254,10 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const pickItemId = edit ? edit.itemId : existingId
   const newTracked = mode === 'new' && !!selectedCat?.trackPieces
   const existingTracked = mode === 'existing' && !!pickItemId && (!!items.find((i) => i.id === pickItemId)?.trackPieces || !!edit?.trackPieces)
-  const returningIds = returning.key === pickItemId ? returning.ids : []
+  const tracked = newTracked || existingTracked
+  // scanned / imported codes replace the returning-pieces picker: a known checked-out code is a return
+  const useCodes = tracked && msku.mode !== 'generate'
+  const returningIds = !useCodes && returning.key === pickItemId ? returning.ids : []
 
   const num = (v: string) => Math.max(0, parseInt(v, 10) || 0)
   const qtyN = num(qty)
@@ -254,7 +272,20 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const lotInvalid = trackExpiry && !lotExpiryValid
   // tracked: more pieces back than arriving, or too many new numbers at once
   const tooManyReturning = existingTracked && returningIds.length > qtyN
-  const tooManyNew = (newTracked || existingTracked) && qtyN - (existingTracked ? returningIds.length : 0) > MAX_NEW_PIECES
+  const tooManyNew = tracked && qtyN - (existingTracked ? returningIds.length : 0) > MAX_NEW_PIECES
+  // the codes are checked against the backend (duplicates, other products, returns, quantity)
+  const mskuProduct = {
+    ...(mode === 'new' ? { product_name: productName.trim(), ...(serial.trim() ? { serial_number: serial.trim() } : {}) } : { item_id: Number(pickItemId) }),
+    ...(edit ? { request_id: edit.requestId } : {}),
+  }
+  const mskuCheck = useMskuCheck(
+    token,
+    useCodes && msku.codes.length ? { mskus: msku.codes, quantity: qtyN, ...(msku.auto ? { auto_generate: true } : {}), ...mskuProduct } : null,
+  )
+  // Submit waits for the backend's can_submit on exactly this list; with no codes, only "generate the rest"
+  // makes sense. An untouched edit keeps its saved codes, so it isn't blocked.
+  const sendCodes = useCodes && (!edit || mskuTouched)
+  const mskuBlocked = sendCodes && (msku.codes.length ? !mskuCheck.check?.canSubmit : !msku.auto)
   // fall back to a lot number derived from the expiry date, e.g. LOT-20260630(-01 on collision risk)
   const lotNumberOrAuto = () => lotNumber.trim() || `LOT-${lotExpiry.replace(/-/g, '')}`
   const invalid =
@@ -263,6 +294,7 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
     lotInvalid ||
     tooManyReturning ||
     tooManyNew ||
+    mskuBlocked ||
     (mode === 'new' ? !productName.trim() || !categoryId : edit ? !productName.trim() : !existingId)
 
   const addPhotos = (files: FileList | null) => {
@@ -287,9 +319,12 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
     // lot (expiry-tracked products) + the free-text location note — sent with either body
     // returning pieces: sent when picked; when editing, only once changed (it replaces the saved list)
     const sendReturning = existingTracked && (edit ? returning.touched && returning.key === pickItemId : returningIds.length > 0)
+    // own codes: the cleaned list from the check (editing replaces the saved list, so send it even when empty)
+    const codes = sendCodes && (msku.codes.length || edit) ? { mskus: mskuCheck.check?.mskus ?? [], ...(msku.auto ? { auto_generate: true } : {}) } : {}
     const extras = {
       ...(trackExpiry ? { lot_number: lotNumberOrAuto(), lot_expiry: lotExpiry } : {}),
-      ...(sendReturning ? { piece_ids: returningIds.map(Number) } : {}),
+      ...(sendReturning && !useCodes ? { piece_ids: returningIds.map(Number) } : {}),
+      ...codes,
       ...(edit || locationDetails.trim() ? { location_details: locationDetails.trim() } : {}),
     }
     const body =
@@ -429,7 +464,21 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
     </div>
   )
   // existing tracked item: which of the arriving pieces are ones that left before
-  const returningBlock = existingTracked && (
+  const mskuBlock = tracked && (
+    <MskuEntry
+      ar={ar}
+      accent={accent}
+      token={token}
+      value={msku}
+      onChange={setMsku}
+      quantity={qtyN}
+      product={mskuProduct}
+      checked={mskuCheck.last}
+      checking={mskuCheck.checking}
+      checkError={mskuCheck.error}
+    />
+  )
+  const returningBlock = existingTracked && !useCodes && (
     <SerialPicker
       key={pickItemId}
       ar={ar}
@@ -505,6 +554,7 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
                   </div>
                 </div>
                 {qtyField}
+                {mskuBlock}
                 {photosBlock}
                 {destBlock}
               </>
@@ -541,6 +591,7 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
                 </div>
                 )}
                 {qtyField}
+                {mskuBlock}
                 {returningBlock}
                 {edit && photosBlock}
                 {destBlock}

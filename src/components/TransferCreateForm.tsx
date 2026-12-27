@@ -484,6 +484,7 @@ export default function TransferCreateForm() {
                 params={{ item_id: Number(activeItemId), status: 'in_storage', available: true, ...(fromType === 'warehouse' ? { shelf_id: Number(fromShelf) } : {}) }}
                 value={pieceIds}
                 onChange={(ids) => setPicked({ key: pickKey, ids })}
+                scanFor="transfer"
                 title={ar ? 'القطع المراد نقلها' : 'Pieces to move'}
                 hint={ar ? 'القطع الموجودة في الموقع المصدر فقط. الكمية هي عدد القطع المحددة.' : 'Only pieces at the From location. The quantity is the number picked.'}
                 emptyText={ar ? 'لا توجد قطع متاحة في هذا الموقع.' : 'No pieces available at this location.'}

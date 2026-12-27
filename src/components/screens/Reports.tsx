@@ -5,7 +5,7 @@ import { usePortal } from '../../portal/usePortal'
 import { IconReports, IconBox } from '../../portal/icons'
 import Spinner from '../Spinner'
 
-type DatasetKey = 'inventory' | 'pieces' | 'requests' | 'audit' | 'writeoffs'
+type DatasetKey = 'inventory' | 'pieces' | 'msku_movements' | 'requests' | 'audit' | 'writeoffs'
 
 const selectStyle = { height: 42, border: '1px solid #E2E9EE', borderRadius: 10, padding: '0 32px 0 13px', fontSize: 13.5, color: '#112A38', background: '#fff', cursor: 'pointer', minWidth: 150 } as const
 const dateStyle = { height: 42, border: '1px solid #E2E9EE', borderRadius: 10, padding: '0 12px', fontSize: 13.5, color: '#112A38', background: '#fff', cursor: 'pointer' } as const
@@ -96,8 +96,8 @@ export default function Reports() {
     }
   }, [live, token])
 
-  // inventory and pieces both filter by storage + category
-  const inv = dataset === 'inventory' || dataset === 'pieces'
+  // inventory, pieces and MSKU movements all filter by storage + category
+  const inv = dataset === 'inventory' || dataset === 'pieces' || dataset === 'msku_movements'
   const pickDataset = (d: DatasetKey) => {
     if (d === dataset) return
     setDataset(d)
@@ -253,6 +253,16 @@ export default function Reports() {
     { id: 'all', label: t.allStatuses },
     { id: 'in_storage', label: ar ? 'في المخزن' : 'In storage' },
     { id: 'checked_out', label: ar ? 'مُسلَّمة' : 'Checked out' },
+    { id: 'expected', label: ar ? 'متوقع وصوله' : 'Expected' },
+  ]
+  // MSKU movements: the status filter is the movement type
+  const liveMovementOpts = [
+    { id: 'all', label: ar ? 'كل الحركات' : 'All movements' },
+    { id: 'check_in', label: ar ? 'استلام' : 'Check-in' },
+    { id: 'check_out', label: ar ? 'تسليم' : 'Check-out' },
+    { id: 'transfer', label: ar ? 'نقل' : 'Transfer' },
+    { id: 'return', label: ar ? 'إرجاع' : 'Return' },
+    { id: 'registered', label: ar ? 'تسجيل' : 'Registered' },
   ]
   const liveReqStatusOpts = [{ id: 'all', label: t.allStatuses }, ...(Object.keys(REQSTATUS) as RequestStatus[]).filter((s) => s !== 'pending' && s !== 'approved').map((s) => ({ id: s, label: REQSTATUS[s][ar ? 'ar' : 'en'] }))]
   const recordCount = usingRemote ? remote!.count : rows.length
@@ -304,6 +314,8 @@ export default function Reports() {
                     ['inventory', ar ? 'المخزون' : 'Inventory'],
                     // one row per MSKU (piece serial), with its status: in storage / checked out
                     ['pieces', ar ? 'الأرقام التسلسلية (MSKU)' : 'Serials (MSKU)'],
+                    // one row per movement of an MSKU: date, MSKU, item, from, to, request, by
+                    ['msku_movements', ar ? 'حركات MSKU' : 'MSKU movements'],
                   ] as [DatasetKey, string][]).map(([id, label]) => (
                     <button
                       key={id}
@@ -324,7 +336,8 @@ export default function Reports() {
                   <Filter label={t.category} value={cat} onChange={setCat} opts={liveCatOpts} />
                 </>
               )}
-              <Filter label={t.colStatus} value={status} onChange={setStatus} opts={dataset === 'pieces' ? livePieceStatusOpts : inv ? liveInvStatusOpts : liveReqStatusOpts} />
+              <Filter value={status} onChange={setStatus} label={dataset === 'msku_movements' ? (ar ? 'نوع الحركة' : 'Movement') : t.colStatus}
+                opts={dataset === 'msku_movements' ? liveMovementOpts : dataset === 'pieces' ? livePieceStatusOpts : inv ? liveInvStatusOpts : liveReqStatusOpts} />
             </>
           ) : (
             <>

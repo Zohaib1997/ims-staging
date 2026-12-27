@@ -32,7 +32,7 @@ import {
   type Site,
 } from './data'
 import { useViewport } from './useViewport'
-import { accessBody, API_ENABLED, createUser, hasNoLocations, mapRole, normalizeAccess, OPEN_ACCESS, positionFromRole, requestLoginOtp, setActiveCompany, setUserActive, updateUser, verifyLoginOtp, type LocationAccess } from './api'
+import { accessBody, API_ENABLED, createUser, hasNoLocations, mapRole, normalizeAccess, OPEN_ACCESS, positionFromRole, requestLoginOtp, setActiveCompany, setApiLang, setUserActive, updateUser, verifyLoginOtp, type LocationAccess } from './api'
 
 type AddLevel = 'site' | 'zone' | 'shelf' | null
 
@@ -307,6 +307,9 @@ export function usePortalState(defaultLang: Lang = 'en') {
   }, [])
 
   const ar = state.lang === 'ar'
+  // backend messages / labels follow the UI language. Set during render, not in an effect:
+  // child effects run first and their requests must already carry it.
+  setApiLang(ar ? 'ar' : 'en')
 
   // keep the signed-in session + current page in storage so a refresh lands back here
   useEffect(() => {

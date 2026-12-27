@@ -40,9 +40,20 @@ let activeCompanyId: number | null = null
 export function setActiveCompany(id: number | null) {
   activeCompanyId = id
 }
+// UI language. In Arabic every call carries `lang: "ar"`, so backend messages, labels, report
+// headings and exports come back in Arabic. Codes (e.g. in_storage) don't change — compare those,
+// never labels.
+let apiLang: 'en' | 'ar' = 'en'
+export function setApiLang(lang: 'en' | 'ar') {
+  apiLang = lang
+}
 function withCompany(body: unknown): unknown {
-  if (activeCompanyId == null || !body || typeof body !== 'object' || Array.isArray(body)) return body
-  return { company_id: activeCompanyId, ...(body as Record<string, unknown>) }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body
+  return {
+    ...(activeCompanyId != null ? { company_id: activeCompanyId } : {}),
+    ...(apiLang === 'ar' ? { lang: 'ar' } : {}),
+    ...(body as Record<string, unknown>),
+  }
 }
 
 async function post<T>(path: string, body: unknown, token?: string): Promise<ApiResult<T>> {
@@ -327,6 +338,7 @@ export interface TransferCreateBody {
   lot_id?: number // expiry-tracked item with a portable unit on either end
   quantity?: number // may be left out when piece_ids is sent (must equal their count if sent)
   piece_ids?: number[] // the exact pieces to move — required for piece-tracked items
+  mskus?: string[] // or the pieces by their MSKU (scanned)
   note?: string
 }
 export function createTransfer(token: string, body: TransferCreateBody): Promise<ApiResult<unknown>> {
@@ -394,6 +406,35 @@ export interface ReportData {
 }
 export function getReport(token: string, params: ReportParams): Promise<ApiResult<Record<string, unknown>>> {
   return post('/inventory/reports', params, token)
+}
+
+// POST that answers with a file (or an error envelope). `accept` tells a file content type apart.
+async function fetchFile(path: string, body: unknown, token: string, accept: RegExp): Promise<{ ok: boolean; blob?: Blob; filename?: string; error?: string }> {
+  try {
+    const res = await fetch(`${PREFIX}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: token },
+      credentials: 'include',
+      body: JSON.stringify(withCompany(body)),
+    })
+    const ct = res.headers.get('content-type') || ''
+    if (!res.ok || !accept.test(ct)) {
+      const text = await res.text()
+      let msg = `HTTP ${res.status}`
+      try {
+        const j = JSON.parse(text)
+        msg = (j && (j.message || j.error)) || msg
+      } catch {
+        /* not JSON */
+      }
+      return { ok: false, error: msg }
+    }
+    const cd = res.headers.get('content-disposition') || ''
+    const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd)
+    return { ok: true, blob: await res.blob(), filename: m ? decodeURIComponent(m[1]) : '' }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'Network error' }
+  }
 }
 
 // Returns the backend-generated CSV as a Blob (the endpoint streams text/csv directly).
@@ -557,6 +598,10 @@ export interface InboundCreateBody {
   location_details?: string
   // piece-tracked item: pieces coming back keep their serial (the rest are numbered as new)
   piece_ids?: number[]
+  // piece-tracked item: the assets' own codes (scanned / typed / imported). Must match quantity
+  // unless auto_generate is true, which generates the missing ones. Leave out to generate all.
+  mskus?: string[]
+  auto_generate?: boolean
 }
 export function createInbound(token: string, body: InboundCreateBody): Promise<ApiResult<unknown>> {
   return post('/inventory/inbound/create', body, token)
@@ -587,6 +632,7 @@ export interface OutboundCreateBody {
   item_id: number
   quantity?: number // may be left out when piece_ids is sent
   piece_ids?: number[] // the exact pieces to check out — required for piece-tracked items
+  mskus?: string[] // or the pieces by their MSKU (scanned)
   shelf_id?: number // which location to pull from (when the item is in several)
   lot_id?: number // required for expiry-tracked items (which batch to pull)
 }
@@ -595,6 +641,7 @@ export function createOutbound(token: string, body: OutboundCreateBody): Promise
 }
 
 // ---- pieces (numbered serials under one SKU) --------------------------------
+export type PieceStatus = 'in_storage' | 'checked_out' | 'expected' // expected: on a pending check-in
 export interface PieceRef {
   id: string
   serial: string
@@ -614,7 +661,7 @@ export interface PiecesParams {
   item_id?: number
   request_id?: number
   serial_number_id?: number
-  status?: 'in_storage' | 'checked_out' // omit for both
+  status?: PieceStatus // omit for all
   available?: boolean // true leaves out pieces already on a pending or approved request
   shelf_id?: number
   search?: string
@@ -635,7 +682,7 @@ function pieceRefs(v: unknown): PieceRef[] {
   return (Array.isArray(v) ? v : [])
     .map((raw) => {
       const r = (raw || {}) as Record<string, unknown>
-      return { id: idOf(r.id), serial: str(pick(r, ['serial', 'name'])) }
+      return { id: idOf(r.id), serial: str(pick(r, ['msku', 'serial', 'name'])) }
     })
     .filter((x) => x.id || x.serial)
 }
@@ -648,7 +695,7 @@ export function normalizePieces(data: unknown): PiecesPage | null {
     const so = (r.status && typeof r.status === 'object' ? r.status : {}) as Record<string, unknown>
     return {
       id: idOf(r.id),
-      serial: str(pick(r, ['serial', 'name'])) || `#${idOf(r.id)}`,
+      serial: str(pick(r, ['msku', 'serial', 'name'])) || `#${idOf(r.id)}`,
       itemId: idOf(r.item_id),
       statusValue: str(so.value) || str(r.status),
       statusLabel: str(so.label) || str(so.value) || str(r.status),
@@ -688,6 +735,143 @@ export async function getAllPieces(token: string, params: Omit<PiecesParams, 'pa
   }
   return { pieces: all, error: '' }
 }
+// ---- MSKUs: the assets' own codes (scan / type / Excel import) -----------------
+export type MskuOperation = 'inbound' | 'outbound' | 'transfer'
+export interface MskuCheckParams {
+  mskus: string[] // up to 5,000; send the whole list each time so repeats in it are found
+  // the product: one of these (product_name for a new product)
+  item_id?: number
+  serial_number_id?: number
+  serial_number?: string
+  product_name?: string
+  quantity?: number
+  auto_generate?: boolean // fewer MSKUs than the quantity is fine; the rest are generated
+  operation?: MskuOperation // default inbound
+  shelf_id?: number // check-out: the shelf the assets must be on
+  from_shelf_id?: number // transfer
+  request_id?: number // editing a pending check-in: its own MSKUs aren't duplicates
+}
+export interface MskuEntry {
+  row: number // position in the list, or the row in the file
+  msku: string
+  status: string // new | returning | available | duplicate_in_list | in_storage | on_open_request | other_product | invalid | checked_out | not_found | not_at_location
+  valid: boolean
+  message: string
+  pieceId: string
+  itemId: string
+  product: string
+  location: string
+}
+export interface MskuCheck {
+  entries: MskuEntry[]
+  mskus: string[] // the cleaned, valid codes to submit
+  summary: { total: number; valid: number; errors: number; newCount: number; returning: number; duplicates: number; invalid: number; quantity: number; quantityMatches: boolean; missing: number; toGenerate: number }
+  canSubmit: boolean
+  filename: string
+}
+export function validateMskus(token: string, body: MskuCheckParams): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/mskus/validate', body, token)
+}
+// Excel / CSV import, sent as base64 JSON. Nothing is saved; the answer is the same as validate.
+export function importMskus(token: string, body: Omit<MskuCheckParams, 'mskus'> & { file: string; filename: string }): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/mskus/import', body, token)
+}
+export function normalizeMskuCheck(data: unknown): MskuCheck | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  if (!Array.isArray(d.entries)) return null
+  const sm = (d.summary && typeof d.summary === 'object' ? d.summary : {}) as Record<string, unknown>
+  const n = (v: unknown) => Number(v ?? 0) || 0
+  return {
+    entries: d.entries.map((raw, i) => {
+      const r = (raw || {}) as Record<string, unknown>
+      return {
+        row: n(r.row) || i + 1,
+        msku: str(r.msku),
+        status: codeOf(r.status),
+        valid: r.valid === true,
+        message: str(r.message),
+        pieceId: idOf(r.piece_id),
+        itemId: idOf(r.item_id),
+        product: str(r.product),
+        location: displayCity(str(r.location)),
+      }
+    }),
+    mskus: Array.isArray(d.mskus) ? d.mskus.map(str).filter(Boolean) : [],
+    summary: {
+      total: n(sm.total), valid: n(sm.valid), errors: n(sm.errors), newCount: n(sm.new), returning: n(sm.returning),
+      duplicates: n(sm.duplicates), invalid: n(sm.invalid), quantity: n(sm.quantity), quantityMatches: sm.quantity_matches === true,
+      missing: n(sm.missing), toGenerate: n(sm.to_generate),
+    },
+    canSubmit: d.can_submit === true,
+    filename: str(d.filename),
+  }
+}
+// the empty .xlsx template (its MSKU column is text, so Excel keeps leading zeros)
+export function downloadMskuTemplate(token: string): Promise<{ ok: boolean; blob?: Blob; filename?: string; error?: string }> {
+  return fetchFile('/inventory/mskus/template', {}, token, /sheet|excel|octet-stream|zip/i)
+}
+export interface MskuMovement {
+  type: string // check_in | transfer | check_out | return | registered
+  typeLabel: string
+  date: string // UTC
+  reference: string
+  requestId: string
+  from: string
+  to: string
+  by: string
+}
+export interface MskuHistory {
+  pieceId: string
+  msku: string
+  sku: string
+  itemId: string
+  product: string
+  category: string
+  statusValue: string
+  statusLabel: string
+  storage: string
+  location: string
+  openRequestId: string
+  movements: MskuMovement[] // newest first
+}
+export function getMskuHistory(token: string, ref: { msku: string } | { piece_id: number }): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/mskus/history', ref, token)
+}
+export function normalizeMskuHistory(data: unknown): MskuHistory | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  if (d.msku == null && d.piece_id == null) return null
+  const so = (d.status && typeof d.status === 'object' ? d.status : {}) as Record<string, unknown>
+  return {
+    pieceId: idOf(d.piece_id),
+    msku: str(d.msku),
+    sku: str(d.sku),
+    itemId: idOf(d.item_id),
+    product: str(d.product),
+    category: str(d.category),
+    statusValue: codeOf(d.status),
+    statusLabel: str(so.label) || codeOf(d.status),
+    storage: codeOf(d.storage),
+    location: displayCity(str(d.location)),
+    openRequestId: idOf(d.open_request_id),
+    movements: (Array.isArray(d.movements) ? d.movements : []).map((raw) => {
+      const r = (raw || {}) as Record<string, unknown>
+      const to = (r.type && typeof r.type === 'object' ? r.type : {}) as Record<string, unknown>
+      return {
+        type: codeOf(r.type),
+        typeLabel: str(to.label) || codeOf(r.type),
+        date: str(r.date),
+        reference: str(r.reference),
+        requestId: idOf(r.request_id),
+        from: displayCity(str(r.from)),
+        to: displayCity(str(r.to)),
+        by: str(r.by),
+      }
+    }),
+  }
+}
+
 // piece_count + pieces (first 50) from a create / fulfil response
 export function piecesOf(data: unknown): { count: number; pieces: PieceRef[] } {
   const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
@@ -952,6 +1136,7 @@ export interface ItemDetail {
   shelfId: string
   trackExpiry: boolean
   trackPieces: boolean
+  mskuCounts: { inStorage: number; checkedOut: number; expected: number } | null
   sku: string // the SKU the pieces are numbered under (e.g. GDC-CHAIR → GDC-CHAIR-001)
   lots: ItemLot[]
   portableUnit: string // backend reference of the portable unit (e.g. W12213), when storage is portable
@@ -1016,6 +1201,16 @@ export function inPortableUnit(location: string, unitRef: string): boolean {
   return new RegExp(`(^|[^A-Za-z0-9])${esc}([^A-Za-z0-9]|$)`, 'i').test(location)
 }
 
+// A machine code (e.g. "in_storage") from a bare string or a {value, label} object — never the
+// label, which is translated when the app is in Arabic.
+function codeOf(v: unknown): string {
+  if (v == null || v === false) return ''
+  if (typeof v === 'object') {
+    const o = v as Record<string, unknown>
+    return codeOf(o.value ?? o.code ?? o.key ?? o.name ?? '')
+  }
+  return String(v)
+}
 // an id from a bare number/string or from an {id, name} object
 function idOf(v: unknown): string {
   if (v == null || v === false) return ''
@@ -1069,7 +1264,7 @@ export function normalizeCatalog(data: unknown): CatalogPage | null {
       storage: str(pick(r, ['storage', 'storage_type'])),
       qty: Number(pick(r, ['qty_on_hand', 'qty', 'quantity', 'on_hand', 'available']) ?? 0) || 0,
       uom: str(pick(r, ['uom', 'unit', 'uom_name'])),
-      status: str(pick(r, ['status', 'state'])),
+      status: codeOf(pick(r, ['status', 'state'])),
       trackExpiry: !!(r.track_expiry ?? r.tracks_expiry),
       trackPieces: !!r.track_pieces,
       portableId: idOf(r.portable_storage_id),
@@ -1133,6 +1328,13 @@ export function normalizeItem(data: unknown): ItemDetail | null {
     portableUnit: str(pick(loc, ['portable_unit', 'reference', 'portable_reference'])),
     trackExpiry: !!d.track_expiry,
     trackPieces: !!d.track_pieces,
+    mskuCounts:
+      d.msku_counts && typeof d.msku_counts === 'object'
+        ? (() => {
+            const c = d.msku_counts as Record<string, unknown>
+            return { inStorage: Number(c.in_storage ?? 0) || 0, checkedOut: Number(c.checked_out ?? 0) || 0, expected: Number(c.expected ?? 0) || 0 }
+          })()
+        : null,
     sku: str(pick(d, ['sku', 'serial_number'])),
     stockByLocation: sblRaw.map((raw) => {
       const r = (raw || {}) as Record<string, unknown>
@@ -1160,8 +1362,8 @@ export function normalizeItem(data: unknown): ItemDetail | null {
     activity: actRaw.map((raw) => {
       const r = (raw || {}) as Record<string, unknown>
       return {
-        type: str(pick(r, ['type', 'kind'])),
-        status: str(pick(r, ['status', 'state'])),
+        type: codeOf(pick(r, ['type', 'kind'])),
+        status: codeOf(pick(r, ['status', 'state'])),
         qty: Number(pick(r, ['quantity', 'qty']) ?? 0) || 0,
         date: str(pick(r, ['date', 'created', 'time'])),
       }

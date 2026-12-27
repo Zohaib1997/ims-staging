@@ -339,6 +339,7 @@ export default function OutboundCreateForm() {
                 filter={isWarehouse ? undefined : (x) => !x.portableId || x.portableId === unitId}
                 value={pieceIds}
                 onChange={(ids) => setPicked({ key: pickKey, ids })}
+                scanFor="outbound"
                 title={ar ? 'القطع المراد تسليمها' : 'Pieces to check out'}
                 hint={ar ? 'الكمية هي عدد القطع المحددة.' : 'The quantity is the number of pieces picked.'}
                 emptyText={ar ? 'لا توجد قطع متاحة — قد تكون كلها على طلبات مفتوحة.' : 'No pieces available — they may all be on open requests.'}

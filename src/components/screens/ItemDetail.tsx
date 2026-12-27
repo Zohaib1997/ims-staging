@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { MON, REQSTATUS, STATUS, type ItemStatus, type RequestStatus } from '../../portal/data'
-import { getCatalogItem, getPieces, normalizePieces, normalizeItem, type ItemDetail as ItemDetailData, type PiecesPage } from '../../portal/api'
+import { getCatalogItem, getPieces, normalizePieces, normalizeItem, type ItemDetail as ItemDetailData, type PiecesPage, type PieceStatus } from '../../portal/api'
 import Pagination from '../Pagination'
+import { MskuHistoryModal } from '../RequestSerials'
 import { usePortal } from '../../portal/usePortal'
 import { IconCatalog, IconClock, IconPinSmall, IconTrash } from '../../portal/icons'
 
@@ -180,8 +181,9 @@ function PhotoGallery({ photos, tileBg, tileColor }: { photos: string[]; tileBg:
 const SERIALS_PAGE = 25
 
 // The numbered pieces of a piece-tracked item: searchable, filterable by status, paged by the server.
-function ItemSerials({ ar, token, itemId }: { ar: boolean; token: string; itemId: string }) {
-  const [status, setStatus] = useState<'' | 'in_storage' | 'checked_out'>('')
+function ItemSerials({ ar, token, itemId, counts }: { ar: boolean; token: string; itemId: string; counts: ItemDetailData['mskuCounts'] }) {
+  const [status, setStatus] = useState<'' | PieceStatus>('')
+  const [historyOf, setHistoryOf] = useState<{ id: string; msku: string } | null>(null)
   const [q, setQ] = useState('')
   const [page, setPage] = useState(1)
   const key = `${itemId}|${status}|${q.trim()}|${page}`
@@ -190,7 +192,7 @@ function ItemSerials({ ar, token, itemId }: { ar: boolean; token: string; itemId
     let cancelled = false
     const [id, st, search, pg] = key.split('|')
     const timer = setTimeout(async () => {
-      const res = await getPieces(token, { item_id: Number(id), ...(st ? { status: st as 'in_storage' | 'checked_out' } : {}), search, page: Number(pg), page_size: SERIALS_PAGE })
+      const res = await getPieces(token, { item_id: Number(id), ...(st ? { status: st as PieceStatus } : {}), search, page: Number(pg), page_size: SERIALS_PAGE })
       if (cancelled) return
       const data = res.ok ? normalizePieces(res.data) : null
       if (!data) console.error('[ItemDetail] inventory/pieces failed', res.status, res.error ?? res.data)
@@ -205,12 +207,16 @@ function ItemSerials({ ar, token, itemId }: { ar: boolean; token: string; itemId
   const shown = fetched?.data ?? null
   const loading = !fetched || fetched.key !== key
   const GRID = 'minmax(0,1.1fr) 120px minmax(0,1.6fr) 110px'
+  const n = (k: keyof NonNullable<typeof counts>) => (counts ? ` · ${counts[k]}` : '')
   const tabs: { id: typeof status; label: string }[] = [
     { id: '', label: ar ? 'الكل' : 'All' },
-    { id: 'in_storage', label: ar ? 'في المخزن' : 'In storage' },
-    { id: 'checked_out', label: ar ? 'مُسلَّمة' : 'Checked out' },
+    { id: 'in_storage', label: (ar ? 'في المخزن' : 'In storage') + n('inStorage') },
+    { id: 'checked_out', label: (ar ? 'مُسلَّمة' : 'Checked out') + n('checkedOut') },
+    // codes on a pending check-in, held until it's fulfilled
+    ...(counts?.expected ? [{ id: 'expected' as const, label: (ar ? 'متوقع وصوله' : 'Expected') + n('expected') }] : []),
   ]
-  const badge = (v: string) => (v === 'checked_out' ? { bg: '#FBEFD8', color: '#A9690A' } : { bg: '#E3F3EB', color: '#0F7A52' })
+  const badge = (v: string) =>
+    v === 'checked_out' ? { bg: '#FBEFD8', color: '#A9690A' } : v === 'expected' ? { bg: '#E5EEF7', color: '#2C6BA8' } : { bg: '#E3F3EB', color: '#0F7A52' }
 
   return (
     <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: 22, marginTop: 24 }}>
@@ -263,7 +269,14 @@ function ItemSerials({ ar, token, itemId }: { ar: boolean; token: string; itemId
                 const b = badge(x.statusValue)
                 return (
                   <div key={x.id} style={{ display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '11px 16px', borderBottom: '1px solid #F2F5F7', alignItems: 'center' }}>
-                    <span style={{ fontSize: 13, fontWeight: 700, color: '#1c3a4a', fontVariantNumeric: 'tabular-nums' }}>{x.serial}</span>
+                    <button
+                      onClick={() => setHistoryOf({ id: x.id, msku: x.serial })}
+                      title={ar ? 'سجل الأصل' : 'Asset history'}
+                      className="rp-link"
+                      style={{ border: 'none', background: 'none', padding: 0, textAlign: 'start', cursor: 'pointer', fontSize: 13, fontWeight: 700, color: '#1c3a4a', fontVariantNumeric: 'tabular-nums', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    >
+                      {x.serial}
+                    </button>
                     <span>
                       <span style={{ fontSize: 11, fontWeight: 600, padding: '3px 9px', borderRadius: 999, background: b.bg, color: b.color, whiteSpace: 'nowrap' }}>{x.statusLabel || '—'}</span>
                     </span>
@@ -289,6 +302,7 @@ function ItemSerials({ ar, token, itemId }: { ar: boolean; token: string; itemId
           />
         )}
       </div>
+      {historyOf && <MskuHistoryModal ar={ar} token={token} pieceId={historyOf.id} msku={historyOf.msku} onClose={() => setHistoryOf(null)} />}
     </div>
   )
 }
@@ -629,7 +643,7 @@ export default function ItemDetail() {
         </div>
       )}
 
-      {view.trackPieces && remoteMode && token && state.selectedItemId && <ItemSerials key={state.selectedItemId} ar={ar} token={token} itemId={state.selectedItemId} />}
+      {view.trackPieces && remoteMode && token && state.selectedItemId && <ItemSerials key={state.selectedItemId} ar={ar} token={token} itemId={state.selectedItemId} counts={remote?.mskuCounts ?? null} />}
 
       <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: 22, marginTop: 24 }}>
         <h3 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 16px' }}>{t.itemActivity}</h3>

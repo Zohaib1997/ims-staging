@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getAllPieces, type Piece, type PiecesParams } from '../portal/api'
+import { getAllPieces, normalizeMskuCheck, validateMskus, type MskuOperation, type Piece, type PiecesParams } from '../portal/api'
 
 const SHOW_MAX = 300 // rows rendered at once; search narrows the rest
 
@@ -21,6 +21,7 @@ export default function SerialPicker({
   title,
   hint,
   emptyText,
+  scanFor,
 }: {
   ar: boolean
   accent: string
@@ -35,11 +36,14 @@ export default function SerialPicker({
   title?: string
   hint?: string
   emptyText?: string
+  scanFor?: MskuOperation // show a scan field: scanned codes are ticked; others get the backend's reason
 }) {
   const key = JSON.stringify(params)
   const [fetched, setFetched] = useState<{ key: string; pieces: Piece[]; error: string } | null>(null)
   const [q, setQ] = useState('')
   const [firstN, setFirstN] = useState('')
+  const [scan, setScan] = useState('')
+  const [scanMsg, setScanMsg] = useState<{ text: string; ok: boolean } | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -64,6 +68,39 @@ export default function SerialPicker({
   const sel = new Set(value)
   const toggle = (id: string) => onChange(sel.has(id) ? value.filter((v) => v !== id) : [...value, id])
   const allShownPicked = shown.length > 0 && shown.every((x) => sel.has(x.id))
+  // a scanner types the code and presses Enter; several pasted codes work too
+  const onScan = async () => {
+    const codes = scan.split(/[\r\n,\t;]+/).map((c) => c.trim()).filter(Boolean)
+    setScan('')
+    if (!codes.length) return
+    const norm = (c: string) => c.toUpperCase()
+    const byCode = new Map(all.map((x) => [norm(x.serial), x]))
+    const add: string[] = []
+    const already: string[] = []
+    const missing: string[] = []
+    for (const c of codes) {
+      const hit = byCode.get(norm(c))
+      if (!hit) missing.push(c)
+      else if (sel.has(hit.id) || add.includes(hit.id)) already.push(c)
+      else add.push(hit.id)
+    }
+    if (add.length) onChange([...value, ...add])
+    if (!missing.length) {
+      setScanMsg({ ok: !already.length, text: already.length ? (ar ? `محدد مسبقًا: ${already.join('، ')}` : `Already picked: ${already.join(', ')}`) : ar ? `تمت إضافة ${add.length}` : `Added ${add.length}` })
+      return
+    }
+    // not in the available list: ask the backend why (checked out, on another request, wrong shelf…)
+    const res = await validateMskus(token, {
+      mskus: missing,
+      operation: scanFor,
+      ...(params.item_id ? { item_id: params.item_id } : {}),
+      ...(params.shelf_id ? (scanFor === 'transfer' ? { from_shelf_id: params.shelf_id } : { shelf_id: params.shelf_id }) : {}),
+    })
+    const chk = res.ok ? normalizeMskuCheck(res.data) : null
+    const why = chk?.entries.filter((x) => !x.valid || !byCode.has(norm(x.msku))).map((x) => `${x.msku}: ${x.message}`) ?? []
+    setScanMsg({ ok: false, text: why.length ? why.join(' · ') : (ar ? `غير متاح: ${missing.join('، ')}` : `Not available: ${missing.join(', ')}`) })
+  }
+
   const need = exact ?? null
   // "Pick first N": N from the box, else the exact count asked for
   const pickFirst = () => {
@@ -105,6 +142,18 @@ export default function SerialPicker({
         )}
       </div>
       {hint && <div style={{ fontSize: 11.5, color: '#93a6b1', padding: '7px 12px 0' }}>{hint}</div>}
+      {scanFor && !loading && (
+        <div style={{ padding: '8px 12px 0' }}>
+          <input
+            value={scan}
+            onChange={(e) => setScan(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onScan() } }}
+            placeholder={ar ? 'امسح الباركود أو اكتبه ثم Enter' : 'Scan a barcode, or type it and press Enter'}
+            style={{ width: '100%', height: 36, border: `1px solid ${accent}`, borderRadius: 7, padding: '0 10px', fontSize: 13, outline: 'none', boxSizing: 'border-box' }}
+          />
+          {scanMsg && <div style={{ fontSize: 11.5, marginTop: 5, color: scanMsg.ok ? '#0F7A52' : '#C23B3B' }}>{scanMsg.text}</div>}
+        </div>
+      )}
 
       {!loading && all.length > 0 && (
         <div style={{ display: 'flex', gap: 8, padding: '8px 12px 0', flexWrap: 'wrap' }}>
