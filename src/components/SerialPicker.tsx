@@ -109,6 +109,8 @@ export default function SerialPicker({
   }
 
   const count = value.length
+  // damaged pieces can still go out (client's rule) — just make sure it's noticed
+  const damagedPicked = all.filter((x) => x.condition === 'damaged' && sel.has(x.id)).length
   const wrong = need != null ? count !== need : max != null && count > max
   const countText =
     need != null
@@ -142,6 +144,11 @@ export default function SerialPicker({
         )}
       </div>
       {hint && <div style={{ fontSize: 11.5, color: '#93a6b1', padding: '7px 12px 0' }}>{hint}</div>}
+      {damagedPicked > 0 && (
+        <div style={{ fontSize: 11.5, color: '#C23B3B', padding: '7px 12px 0' }}>
+          {ar ? `${damagedPicked} من القطع المحددة تالفة` : `${damagedPicked} of the picked ${damagedPicked === 1 ? 'piece is' : 'pieces are'} damaged`}
+        </div>
+      )}
       {scanFor && !loading && (
         <div style={{ padding: '8px 12px 0' }}>
           <input
@@ -208,6 +215,11 @@ export default function SerialPicker({
                   <span style={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{x.serial}</span>
                   {manyPlaces && x.location && <span style={{ color: '#93a6b1', fontSize: 11.5 }}> · {x.location}</span>}
                 </span>
+                {x.condition === 'damaged' && (
+                  <span title={x.conditionNote} style={{ fontSize: 10, fontWeight: 700, color: '#C23B3B', background: '#FBEDED', borderRadius: 999, padding: '1px 7px', flexShrink: 0 }}>
+                    {ar ? 'تالف' : 'Damaged'}
+                  </span>
+                )}
               </label>
             ))}
             {shown.length > SHOW_MAX && (

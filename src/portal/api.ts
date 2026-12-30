@@ -390,6 +390,7 @@ export interface ReportParams {
   storage?: string
   category_id?: number
   status?: string
+  condition?: string // pieces dataset: good | damaged
   location_id?: number
   date_from?: string // yyyy-mm-dd
   date_to?: string // yyyy-mm-dd
@@ -465,8 +466,8 @@ export async function exportReport(
     const cd = res.headers.get('content-disposition') || ''
     const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd)
     const filename = m ? decodeURIComponent(m[1]) : ''
-    // The CSV is UTF-8 without a byte-order mark, so Excel reads it as Windows-1252 and shows
-    // "·" as "Â·" (and garbles Arabic). Prepend the BOM when it's missing.
+    // Without a byte-order mark Excel reads UTF-8 as Windows-1252 and shows "·" as "Â·" (and
+    // garbles Arabic). The server now sends one; add it only when missing, so there's never two.
     const bytes = new Uint8Array(await res.arrayBuffer())
     const hasBom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
     const type = ct.includes('csv') ? 'text/csv;charset=utf-8' : ct
@@ -477,6 +478,8 @@ export async function exportReport(
   }
 }
 const REPORT_DATE_KEYS = ['date', 'created', 'created_at', 'txn_date', 'movement_date', 'datetime']
+// columns shown as dates too (not used to detect the row date)
+const REPORT_DATE_FMT_KEYS = [...REPORT_DATE_KEYS, 'checked_in_date', 'checked_out_date', 'last_movement_date']
 const REPORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 // Render a backend date/datetime as "30 Jun 2026"; leaves unparseable values as-is.
 function fmtReportDate(v: unknown): string {
@@ -504,7 +507,7 @@ export function normalizeReport(data: unknown, dateLabel = 'Date'): ReportData |
   }
   const rows: string[][] = rawRows.map((raw) => {
     const r = (raw || {}) as Record<string, unknown>
-    return columns.map((c) => (REPORT_DATE_KEYS.includes(c.key) ? fmtReportDate(r[c.key]) : displayCity(str(r[c.key]))))
+    return columns.map((c) => (REPORT_DATE_FMT_KEYS.includes(c.key) ? fmtReportDate(r[c.key]) : displayCity(str(r[c.key]))))
   })
   return { columns, headers: columns.map((c) => c.label), rows, count: Number(pick(d, ['count', 'total']) ?? rows.length) || rows.length }
 }
@@ -602,6 +605,16 @@ export interface InboundCreateBody {
   // unless auto_generate is true, which generates the missing ones. Leave out to generate all.
   mskus?: string[]
   auto_generate?: boolean
+  // per-MSKU condition, applied on fulfilment; unlisted MSKUs are good. Damaged needs a note and
+  // at least one photo (data URLs). On update the list is replaced; an MSKU listed again keeps its
+  // saved photos and adds the new ones.
+  conditions?: InboundCondition[]
+}
+export interface InboundCondition {
+  msku: string
+  condition: ConditionValue
+  note?: string
+  photos?: string[]
 }
 export function createInbound(token: string, body: InboundCreateBody): Promise<ApiResult<unknown>> {
   return post('/inventory/inbound/create', body, token)
@@ -610,7 +623,7 @@ export function createInbound(token: string, body: InboundCreateBody): Promise<A
 // ---- inbound update (edit a check-in before it's fulfilled) ----------------
 // same fields as create, plus which request to change. `photos` carries only newly added ones;
 // `removed_photos` lists saved photos to delete (photo id, or its URL when no id is known).
-export type InboundUpdateBody = InboundCreateBody & { request_id: number; removed_photos?: (number | string)[] }
+export type InboundUpdateBody = InboundCreateBody & { request_id: number; removed_photos?: (number | string)[]; removed_condition_photos?: number[] }
 // photo ids go out as numbers, URLs as-is
 export const photoRefsOut = (refs: string[]) => refs.map((r) => (/^\d+$/.test(r) ? Number(r) : r))
 export function updateInbound(token: string, body: InboundUpdateBody): Promise<ApiResult<unknown>> {
@@ -642,10 +655,42 @@ export function createOutbound(token: string, body: OutboundCreateBody): Promise
 
 // ---- pieces (numbered serials under one SKU) --------------------------------
 export type PieceStatus = 'in_storage' | 'checked_out' | 'expected' // expected: on a pending check-in
-export interface PieceRef {
+export type ConditionValue = 'good' | 'damaged'
+// a piece's condition and dates — on pieces, history, validate entries and request rows' pieces
+export interface PieceCondition {
+  condition: string // good | damaged ('' when the backend didn't say)
+  conditionLabel: string
+  conditionNote: string
+  conditionPhotos: SavedPhoto[]
+  checkedInDate: string // ISO UTC
+  checkedOutDate: string // ISO UTC; '' while in storage
+}
+export interface PieceRef extends PieceCondition {
   id: string
   serial: string
 }
+// photos as the backend lists them ([{id, url}] or plain URLs) — ref is the id, else the URL
+export function savedPhotos(v: unknown): SavedPhoto[] {
+  return (Array.isArray(v) ? v : [])
+    .map((el) => {
+      const src = photoSrc(el)
+      const id = el && typeof el === 'object' ? idOf((el as Record<string, unknown>).id) : ''
+      return { ref: id || src, src }
+    })
+    .filter((ph) => ph.src)
+}
+function conditionOf(r: Record<string, unknown>): PieceCondition {
+  const co = (r.condition && typeof r.condition === 'object' ? r.condition : {}) as Record<string, unknown>
+  return {
+    condition: codeOf(r.condition),
+    conditionLabel: str(co.label) || codeOf(r.condition),
+    conditionNote: str(r.condition_note),
+    conditionPhotos: savedPhotos(r.condition_photos),
+    checkedInDate: str(r.checked_in_date),
+    checkedOutDate: str(r.checked_out_date),
+  }
+}
+export const NO_CONDITION: PieceCondition = { condition: '', conditionLabel: '', conditionNote: '', conditionPhotos: [], checkedInDate: '', checkedOutDate: '' }
 export interface Piece extends PieceRef {
   itemId: string
   statusValue: string // in_storage | checked_out
@@ -662,6 +707,7 @@ export interface PiecesParams {
   request_id?: number
   serial_number_id?: number
   status?: PieceStatus // omit for all
+  condition?: ConditionValue // omit for all
   available?: boolean // true leaves out pieces already on a pending or approved request
   shelf_id?: number
   search?: string
@@ -682,7 +728,7 @@ function pieceRefs(v: unknown): PieceRef[] {
   return (Array.isArray(v) ? v : [])
     .map((raw) => {
       const r = (raw || {}) as Record<string, unknown>
-      return { id: idOf(r.id), serial: str(pick(r, ['msku', 'serial', 'name'])) }
+      return { id: idOf(r.id), serial: str(pick(r, ['msku', 'serial', 'name'])), ...conditionOf(r) }
     })
     .filter((x) => x.id || x.serial)
 }
@@ -704,6 +750,7 @@ export function normalizePieces(data: unknown): PiecesPage | null {
       shelfId: idOf(r.shelf_id),
       portableId: idOf(r.portable_storage_id),
       openRequestId: idOf(r.open_request_id),
+      ...conditionOf(r),
     }
   })
   const pg = (d.pagination && typeof d.pagination === 'object' ? d.pagination : d) as Record<string, unknown>
@@ -735,6 +782,19 @@ export async function getAllPieces(token: string, params: Omit<PiecesParams, 'pa
   }
   return { pieces: all, error: '' }
 }
+// Change one piece's condition (officer and above). Damaged needs a note and at least one photo
+// (max 10); omitted condition / note are kept; back to good clears the note and photos.
+export interface PieceConditionBody {
+  piece_id?: number
+  msku?: string
+  condition?: ConditionValue
+  note?: string
+  photos?: string[] // new photos, data URLs
+  removed_photos?: number[] // saved photo ids
+}
+export function setPieceCondition(token: string, body: PieceConditionBody): Promise<ApiResult<Record<string, unknown>>> {
+  return post('/inventory/pieces/condition', body, token)
+}
 // ---- MSKUs: the assets' own codes (scan / type / Excel import) -----------------
 export type MskuOperation = 'inbound' | 'outbound' | 'transfer'
 export interface MskuCheckParams {
@@ -761,6 +821,8 @@ export interface MskuEntry {
   itemId: string
   product: string
   location: string
+  condition: string // a known asset's current condition (good | damaged)
+  conditionNote: string
 }
 export interface MskuCheck {
   entries: MskuEntry[]
@@ -795,6 +857,8 @@ export function normalizeMskuCheck(data: unknown): MskuCheck | null {
         itemId: idOf(r.item_id),
         product: str(r.product),
         location: displayCity(str(r.location)),
+        condition: codeOf(r.condition),
+        conditionNote: str(r.condition_note),
       }
     }),
     mskus: Array.isArray(d.mskus) ? d.mskus.map(str).filter(Boolean) : [],
@@ -812,8 +876,12 @@ export function downloadMskuTemplate(token: string): Promise<{ ok: boolean; blob
   return fetchFile('/inventory/mskus/template', {}, token, /sheet|excel|octet-stream|zip/i)
 }
 export interface MskuMovement {
-  type: string // check_in | transfer | check_out | return | registered
+  type: string // check_in | transfer | check_out | return | registered | condition
   typeLabel: string
+  condition: string // condition movements: the new condition
+  conditionLabel: string
+  note: string
+  photos: SavedPhoto[]
   date: string // UTC
   reference: string
   requestId: string
@@ -833,6 +901,7 @@ export interface MskuHistory {
   storage: string
   location: string
   openRequestId: string
+  cond: PieceCondition
   movements: MskuMovement[] // newest first
 }
 export function getMskuHistory(token: string, ref: { msku: string } | { piece_id: number }): Promise<ApiResult<Record<string, unknown>>> {
@@ -855,6 +924,7 @@ export function normalizeMskuHistory(data: unknown): MskuHistory | null {
     storage: codeOf(d.storage),
     location: displayCity(str(d.location)),
     openRequestId: idOf(d.open_request_id),
+    cond: conditionOf(d),
     movements: (Array.isArray(d.movements) ? d.movements : []).map((raw) => {
       const r = (raw || {}) as Record<string, unknown>
       const to = (r.type && typeof r.type === 'object' ? r.type : {}) as Record<string, unknown>
@@ -867,6 +937,10 @@ export function normalizeMskuHistory(data: unknown): MskuHistory | null {
         from: displayCity(str(r.from)),
         to: displayCity(str(r.to)),
         by: str(r.by),
+        condition: codeOf(r.condition),
+        conditionLabel: str(r.condition && typeof r.condition === 'object' ? (r.condition as Record<string, unknown>).label : '') || codeOf(r.condition),
+        note: str(r.note),
+        photos: savedPhotos(r.photos),
       }
     }),
   }
@@ -1059,13 +1133,7 @@ export function normalizeFlowList(data: unknown): FlowListPage | null {
       statusValue: str(so.value) || str(r.status),
       statusLabel: str(so.label) || str(so.value) || str(r.status),
       date: str(pick(r, ['date', 'created', 'createdAt'])),
-      photos: (Array.isArray(r.photos) ? r.photos : Array.isArray(r.images) ? r.images : [])
-        .map((el) => {
-          const src = photoSrc(el)
-          const id = el && typeof el === 'object' ? idOf((el as Record<string, unknown>).id) : ''
-          return { ref: id || src, src }
-        })
-        .filter((ph) => ph.src),
+      photos: savedPhotos(Array.isArray(r.photos) ? r.photos : r.images),
       itemId: idOf(pick(r, ['item_id', 'product_id', 'item', 'product'])),
       categoryId: idOf(pick(r, ['product_category_id', 'category_id'])) || idOf(pick(r, ['category', 'product_category'])),
       category: str(pick(r, ['category', 'product_category', 'category_name'])),
@@ -1136,7 +1204,7 @@ export interface ItemDetail {
   shelfId: string
   trackExpiry: boolean
   trackPieces: boolean
-  mskuCounts: { inStorage: number; checkedOut: number; expected: number } | null
+  mskuCounts: { inStorage: number; checkedOut: number; expected: number; damaged: number } | null
   sku: string // the SKU the pieces are numbered under (e.g. GDC-CHAIR → GDC-CHAIR-001)
   lots: ItemLot[]
   portableUnit: string // backend reference of the portable unit (e.g. W12213), when storage is portable
@@ -1332,7 +1400,7 @@ export function normalizeItem(data: unknown): ItemDetail | null {
       d.msku_counts && typeof d.msku_counts === 'object'
         ? (() => {
             const c = d.msku_counts as Record<string, unknown>
-            return { inStorage: Number(c.in_storage ?? 0) || 0, checkedOut: Number(c.checked_out ?? 0) || 0, expected: Number(c.expected ?? 0) || 0 }
+            return { inStorage: Number(c.in_storage ?? 0) || 0, checkedOut: Number(c.checked_out ?? 0) || 0, expected: Number(c.expected ?? 0) || 0, damaged: Number(c.damaged ?? 0) || 0 }
           })()
         : null,
     sku: str(pick(d, ['sku', 'serial_number'])),

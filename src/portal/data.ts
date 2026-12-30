@@ -25,7 +25,7 @@ export type Screen =
 
 export type FlowKey = 'inbound' | 'outbound' | 'transfers'
 
-export type ItemStatus = 'in_storage' | 'checked_out' | 'in_transit' | 'maintenance'
+export type ItemStatus = 'in_storage' | 'partly_checked_out' | 'checked_out' | 'out_of_stock' | 'in_transit' | 'maintenance'
 
 export type RequestType = 'store' | 'retrieve' | 'transfer'
 
@@ -801,7 +801,9 @@ export const ROLES: Record<RoleKey, RoleMeta> = {
 
 export const STATUS: Record<ItemStatus, { en: string; ar: string; color: string; bg: string; dot: string }> = {
   in_storage: { en: 'In Storage', ar: 'في المخزن', color: '#0F7A52', bg: '#E3F3EB', dot: '#0F7A52' },
-  checked_out: { en: 'Checked Out', ar: 'مُخرَج', color: '#A9690A', bg: '#FBEFD8', dot: '#A9690A' },
+  partly_checked_out: { en: 'Partly Checked Out', ar: 'تم تسليم جزء منه', color: '#8A6A0A', bg: '#FAF3DC', dot: '#C29A1F' },
+  checked_out: { en: 'Checked Out', ar: 'تم تسليمه', color: '#A9690A', bg: '#FBEFD8', dot: '#A9690A' },
+  out_of_stock: { en: 'Out of Stock', ar: 'نفد المخزون', color: '#5b7280', bg: '#EEF3F6', dot: '#93a6b1' },
   in_transit: { en: 'In Transit', ar: 'قيد النقل', color: '#2C6BA8', bg: '#E5EEF7', dot: '#2C6BA8' },
   maintenance: { en: 'Maintenance', ar: 'صيانة', color: '#7A4B9A', bg: '#F1E6F1', dot: '#7A4B9A' },
 }

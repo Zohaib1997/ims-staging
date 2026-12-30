@@ -21,6 +21,7 @@ import { usePortal } from '../portal/usePortal'
 import { IconPlus } from '../portal/icons'
 import SearchSelect from './SearchSelect'
 import SerialPicker from './SerialPicker'
+import { draftFrom, draftProblem, mskuKey, removedIds, type ConditionDraft } from './conditionDraft'
 import MskuEntry from './MskuEntry'
 import { MSKU_GENERATE, useMskuCheck, type MskuState } from './useMskuCheck'
 import Spinner from './Spinner'
@@ -134,6 +135,17 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   const setMsku = (next: MskuState) => {
     setMskuRaw(next)
     setMskuTouched(true)
+  }
+  // per-MSKU condition (client: set at check-in; damaged needs a note and a photo). Editing starts
+  // from the pending conditions on the request's pieces and only sends the list (which replaces
+  // the saved one) once changed.
+  const [conds, setCondsRaw] = useState<Record<string, ConditionDraft>>(() =>
+    Object.fromEntries((edit?.pieces ?? []).filter((x) => x.serial && x.condition === 'damaged').map((x) => [mskuKey(x.serial), draftFrom(x)])),
+  )
+  const [condsTouched, setCondsTouched] = useState(false)
+  const setConds = (next: Record<string, ConditionDraft>) => {
+    setCondsRaw(next)
+    setCondsTouched(true)
   }
 
   // categories + destinations (warehouse hierarchy + portable units), one-time
@@ -286,6 +298,26 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
   // makes sense. An untouched edit keeps its saved codes, so it isn't blocked.
   const sendCodes = useCodes && (!edit || mskuTouched)
   const mskuBlocked = sendCodes && (msku.codes.length ? !mskuCheck.check?.canSubmit : !msku.auto)
+  // the conditions of the codes in the list, once each (entries line up with the codes by position;
+  // a code the check rejects can't carry one)
+  const condEntries = (mskuCheck.check ?? mskuCheck.last)?.entries
+  const aligned = condEntries && condEntries.length === msku.codes.length ? condEntries : null
+  const listed = new Map<string, { msku: string; draft: ConditionDraft; current: string }>()
+  if (useCodes) {
+    msku.codes.forEach((code, i) => {
+      const k = mskuKey(code)
+      const draft = conds[k]
+      if (!draft || listed.has(k) || (aligned && !aligned[i].valid)) return
+      listed.set(k, { msku: aligned?.[i].msku || code.trim(), draft, current: aligned?.[i].condition ?? '' })
+    })
+  }
+  // an unlisted MSKU keeps its current condition (new ones start good), so the list holds the
+  // damaged ones plus any recorded as damaged that come back repaired (sent as good explicitly)
+  const damagedList = [...listed.values()].filter((x) => x.draft.condition === 'damaged')
+  const repairedList = [...listed.values()].filter((x) => x.draft.condition === 'good' && x.current === 'damaged')
+  const condBlocked = damagedList.some((x) => !!draftProblem(x.draft, ar))
+  // editing replaces the saved list, so send it once changed (even empty); a new check-in only when it has any
+  const sendConds = useCodes && (edit ? condsTouched : damagedList.length + repairedList.length > 0)
   // fall back to a lot number derived from the expiry date, e.g. LOT-20260630(-01 on collision risk)
   const lotNumberOrAuto = () => lotNumber.trim() || `LOT-${lotExpiry.replace(/-/g, '')}`
   const invalid =
@@ -295,6 +327,7 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
     tooManyReturning ||
     tooManyNew ||
     mskuBlocked ||
+    condBlocked ||
     (mode === 'new' ? !productName.trim() || !categoryId : edit ? !productName.trim() : !existingId)
 
   const addPhotos = (files: FileList | null) => {
@@ -321,8 +354,27 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
     const sendReturning = existingTracked && (edit ? returning.touched && returning.key === pickItemId : returningIds.length > 0)
     // own codes: the cleaned list from the check (editing replaces the saved list, so send it even when empty)
     const codes = sendCodes && (msku.codes.length || edit) ? { mskus: mskuCheck.check?.mskus ?? [], ...(msku.auto ? { auto_generate: true } : {}) } : {}
+    // saved condition photos to drop: those marked removed, and all of an MSKU set back to good
+    const removedCondPhotos = edit
+      ? [...listed.values()].flatMap((x) => (x.draft.condition === 'good' ? x.draft.saved.map((ph) => ph.ref).filter((r) => /^\d+$/.test(r)).map(Number) : removedIds(x.draft)))
+      : []
+    const condFields = sendConds
+      ? {
+          conditions: [
+            ...damagedList.map((x) => ({
+              msku: x.msku,
+              condition: 'damaged' as const,
+              note: x.draft.note.trim(),
+              ...(x.draft.photos.length ? { photos: x.draft.photos } : {}),
+            })),
+            ...repairedList.map((x) => ({ msku: x.msku, condition: 'good' as const })),
+          ],
+          ...(removedCondPhotos.length ? { removed_condition_photos: removedCondPhotos } : {}),
+        }
+      : {}
     const extras = {
       ...(trackExpiry ? { lot_number: lotNumberOrAuto(), lot_expiry: lotExpiry } : {}),
+      ...condFields,
       ...(sendReturning && !useCodes ? { piece_ids: returningIds.map(Number) } : {}),
       ...codes,
       ...(edit || locationDetails.trim() ? { location_details: locationDetails.trim() } : {}),
@@ -476,6 +528,8 @@ export default function InboundCreateForm({ edit, onClose }: { edit?: InboundEdi
       checked={mskuCheck.last}
       checking={mskuCheck.checking}
       checkError={mskuCheck.error}
+      conditions={conds}
+      onConditions={setConds}
     />
   )
   const returningBlock = existingTracked && !useCodes && (

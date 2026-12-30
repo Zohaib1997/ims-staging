@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { MON, REQSTATUS, STATUS, type ItemStatus, type RequestStatus } from '../../portal/data'
-import { getCatalogItem, getPieces, normalizePieces, normalizeItem, type ItemDetail as ItemDetailData, type PiecesPage, type PieceStatus } from '../../portal/api'
+import { getCatalogItem, getPieces, normalizePieces, normalizeItem, type ConditionValue, type ItemDetail as ItemDetailData, type PiecesPage, type PieceStatus } from '../../portal/api'
+import { fmtDay } from '../../portal/dates'
+import { ConditionBadge } from '../ConditionEditor'
 import Pagination from '../Pagination'
 import { MskuHistoryModal } from '../RequestSerials'
 import { usePortal } from '../../portal/usePortal'
@@ -180,19 +182,45 @@ function PhotoGallery({ photos, tileBg, tileColor }: { photos: string[]; tileBg:
 
 const SERIALS_PAGE = 25
 
-// The numbered pieces of a piece-tracked item: searchable, filterable by status, paged by the server.
-function ItemSerials({ ar, token, itemId, counts }: { ar: boolean; token: string; itemId: string; counts: ItemDetailData['mskuCounts'] }) {
+// The numbered pieces of a piece-tracked item: searchable, filterable by status and condition,
+// paged by the server. A serial opens its history, where officers and above can change its condition.
+function ItemSerials({
+  ar,
+  accent,
+  token,
+  itemId,
+  counts,
+  canEdit,
+  onChanged,
+}: {
+  ar: boolean
+  accent: string
+  token: string
+  itemId: string
+  counts: ItemDetailData['mskuCounts']
+  canEdit: boolean
+  onChanged: () => void
+}) {
   const [status, setStatus] = useState<'' | PieceStatus>('')
+  const [cond, setCond] = useState<'' | ConditionValue>('')
   const [historyOf, setHistoryOf] = useState<{ id: string; msku: string } | null>(null)
   const [q, setQ] = useState('')
   const [page, setPage] = useState(1)
-  const key = `${itemId}|${status}|${q.trim()}|${page}`
+  const [nonce, setNonce] = useState(0) // bumped after a condition change, to reload the page
+  const key = `${itemId}|${status}|${cond}|${q.trim()}|${page}|${nonce}`
   const [fetched, setFetched] = useState<{ key: string; data: PiecesPage | null; error: string } | null>(null)
   useEffect(() => {
     let cancelled = false
-    const [id, st, search, pg] = key.split('|')
+    const [id, st, cd, search, pg] = key.split('|')
     const timer = setTimeout(async () => {
-      const res = await getPieces(token, { item_id: Number(id), ...(st ? { status: st as PieceStatus } : {}), search, page: Number(pg), page_size: SERIALS_PAGE })
+      const res = await getPieces(token, {
+        item_id: Number(id),
+        ...(st ? { status: st as PieceStatus } : {}),
+        ...(cd ? { condition: cd as ConditionValue } : {}),
+        search,
+        page: Number(pg),
+        page_size: SERIALS_PAGE,
+      })
       if (cancelled) return
       const data = res.ok ? normalizePieces(res.data) : null
       if (!data) console.error('[ItemDetail] inventory/pieces failed', res.status, res.error ?? res.data)
@@ -206,7 +234,7 @@ function ItemSerials({ ar, token, itemId, counts }: { ar: boolean; token: string
   // keep the last page on screen while the next loads
   const shown = fetched?.data ?? null
   const loading = !fetched || fetched.key !== key
-  const GRID = 'minmax(0,1.1fr) 120px minmax(0,1.6fr) 110px'
+  const GRID = 'minmax(0,1.1fr) 110px 110px minmax(0,1.4fr) 104px 104px 96px'
   const n = (k: keyof NonNullable<typeof counts>) => (counts ? ` · ${counts[k]}` : '')
   const tabs: { id: typeof status; label: string }[] = [
     { id: '', label: ar ? 'الكل' : 'All' },
@@ -215,6 +243,7 @@ function ItemSerials({ ar, token, itemId, counts }: { ar: boolean; token: string
     // codes on a pending check-in, held until it's fulfilled
     ...(counts?.expected ? [{ id: 'expected' as const, label: (ar ? 'متوقع وصوله' : 'Expected') + n('expected') }] : []),
   ]
+  const damagedCount = counts?.damaged ?? 0
   const badge = (v: string) =>
     v === 'checked_out' ? { bg: '#FBEFD8', color: '#A9690A' } : v === 'expected' ? { bg: '#E5EEF7', color: '#2C6BA8' } : { bg: '#E3F3EB', color: '#0F7A52' }
 
@@ -237,6 +266,16 @@ function ItemSerials({ ar, token, itemId, counts }: { ar: boolean; token: string
               </button>
             ))}
           </div>
+          <select
+            value={cond}
+            onChange={(e) => { setCond(e.target.value as typeof cond); setPage(1) }}
+            aria-label={ar ? 'حالة الأصل' : 'Condition'}
+            style={{ height: 34, border: `1px solid ${cond === 'damaged' ? '#E8B4B4' : '#E2E9EE'}`, borderRadius: 8, padding: '0 8px', fontSize: 12.5, color: cond === 'damaged' ? '#C23B3B' : '#1c3a4a', background: '#fff', outline: 'none' }}
+          >
+            <option value="">{ar ? 'كل الحالات' : 'Any condition'}</option>
+            <option value="good">{ar ? 'جيد' : 'Good'}</option>
+            <option value="damaged">{(ar ? 'تالف' : 'Damaged') + (counts ? ` · ${damagedCount}` : '')}</option>
+          </select>
           <input
             value={q}
             onChange={(e) => { setQ(e.target.value); setPage(1) }}
@@ -247,11 +286,14 @@ function ItemSerials({ ar, token, itemId, counts }: { ar: boolean; token: string
       </div>
       <div style={{ border: '1px solid #EDF1F4', borderRadius: 11, overflow: 'hidden', opacity: loading && shown ? 0.6 : 1, transition: 'opacity .15s' }}>
         <div style={{ overflowX: 'auto' }}>
-          <div style={{ minWidth: 560 }}>
+          <div style={{ minWidth: 860 }}>
             <div style={{ display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '10px 16px', background: '#F6F9FB', borderBottom: '1px solid #EDF1F4', fontSize: 11, fontWeight: 700, letterSpacing: '.4px', textTransform: 'uppercase', color: '#8195a1' }}>
               <span>{ar ? 'الرقم التسلسلي' : 'Serial'}</span>
               <span>{ar ? 'الحالة' : 'Status'}</span>
+              <span>{ar ? 'حالة الأصل' : 'Condition'}</span>
               <span>{ar ? 'الموقع' : 'Location'}</span>
+              <span>{ar ? 'تاريخ الاستلام' : 'Checked in'}</span>
+              <span>{ar ? 'تاريخ التسليم' : 'Checked out'}</span>
               <span>{ar ? 'طلب مفتوح' : 'Open request'}</span>
             </div>
             {!shown && loading ? (
@@ -280,10 +322,16 @@ function ItemSerials({ ar, token, itemId, counts }: { ar: boolean; token: string
                     <span>
                       <span style={{ fontSize: 11, fontWeight: 600, padding: '3px 9px', borderRadius: 999, background: b.bg, color: b.color, whiteSpace: 'nowrap' }}>{x.statusLabel || '—'}</span>
                     </span>
+                    {/* the damage note shows on hover; the history has the note and photos */}
+                    <span title={x.condition === 'damaged' ? x.conditionNote : undefined} style={{ cursor: x.condition === 'damaged' ? 'pointer' : 'default' }} onClick={() => x.condition === 'damaged' && setHistoryOf({ id: x.id, msku: x.serial })}>
+                      {x.condition ? <ConditionBadge ar={ar} value={x.condition} label={x.conditionLabel} photos={x.conditionPhotos.length} /> : <span style={{ fontSize: 12.5, color: '#93a6b1' }}>—</span>}
+                    </span>
                     {/* a checked-out piece shows where it was last stored */}
                     <span title={x.location} style={{ fontSize: 12.5, color: x.statusValue === 'checked_out' ? '#93a6b1' : '#5b7280', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       {x.location || '—'}
                     </span>
+                    <span title={x.checkedInDate} style={{ fontSize: 12.5, color: '#5b7280', whiteSpace: 'nowrap' }}>{x.checkedInDate ? fmtDay(x.checkedInDate, ar) : '—'}</span>
+                    <span title={x.checkedOutDate} style={{ fontSize: 12.5, color: x.checkedOutDate ? '#A9690A' : '#93a6b1', whiteSpace: 'nowrap' }}>{x.checkedOutDate ? fmtDay(x.checkedOutDate, ar) : '—'}</span>
                     <span style={{ fontSize: 12.5, color: '#5b7280' }}>{x.openRequestId ? `#${x.openRequestId}` : '—'}</span>
                   </div>
                 )
@@ -302,7 +350,21 @@ function ItemSerials({ ar, token, itemId, counts }: { ar: boolean; token: string
           />
         )}
       </div>
-      {historyOf && <MskuHistoryModal ar={ar} token={token} pieceId={historyOf.id} msku={historyOf.msku} onClose={() => setHistoryOf(null)} />}
+      {historyOf && (
+        <MskuHistoryModal
+          ar={ar}
+          accent={accent}
+          token={token}
+          pieceId={historyOf.id}
+          msku={historyOf.msku}
+          canEdit={canEdit}
+          onChanged={() => {
+            setNonce((n) => n + 1)
+            onChanged() // the damaged count lives on the item
+          }}
+          onClose={() => setHistoryOf(null)}
+        />
+      )}
     </div>
   )
 }
@@ -341,6 +403,7 @@ export default function ItemDetail() {
   // the result of the last live fetch, tagged with the item it belongs to, so a
   // stale result is never shown while a different item is loading
   const [fetched, setFetched] = useState<{ id: string; detail: ItemDetailData | null; error: string } | null>(null)
+  const [reload, setReload] = useState(0) // bumped to load the item again (e.g. its damaged count)
   useEffect(() => {
     const id = state.selectedItemId
     if (!remoteMode || !id || !token) return
@@ -356,7 +419,7 @@ export default function ItemDetail() {
     return () => {
       cancelled = true
     }
-  }, [remoteMode, state.selectedItemId, token])
+  }, [remoteMode, state.selectedItemId, token, reload])
   const current = fetched && fetched.id === state.selectedItemId ? fetched : null
   const loading = remoteMode && !!state.selectedItemId && !current
   const remote = current?.detail ?? null
@@ -643,7 +706,18 @@ export default function ItemDetail() {
         </div>
       )}
 
-      {view.trackPieces && remoteMode && token && state.selectedItemId && <ItemSerials key={state.selectedItemId} ar={ar} token={token} itemId={state.selectedItemId} counts={remote?.mskuCounts ?? null} />}
+      {view.trackPieces && remoteMode && token && state.selectedItemId && (
+        <ItemSerials
+          key={state.selectedItemId}
+          ar={ar}
+          accent={p.accent}
+          token={token}
+          itemId={state.selectedItemId}
+          counts={remote?.mskuCounts ?? null}
+          canEdit={permissions.canRequest}
+          onChanged={() => setReload((n) => n + 1)}
+        />
+      )}
 
       <div style={{ background: '#fff', border: '1px solid #E8EEF2', borderRadius: 14, padding: 22, marginTop: 24 }}>
         <h3 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 16px' }}>{t.itemActivity}</h3>

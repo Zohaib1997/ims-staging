@@ -47,6 +47,7 @@ export default function Reports() {
   const [storage, setStorage] = useState('all')
   const [cat, setCat] = useState('all')
   const [status, setStatus] = useState('all')
+  const [condition, setCondition] = useState('all') // Serials (MSKU) only
   const [reqType, setReqType] = useState('all')
   const [kind, setKind] = useState('all')
   const [dateFrom, setDateFrom] = useState('')
@@ -58,12 +59,13 @@ export default function Reports() {
     setStorage('all')
     setCat('all')
     setStatus('all')
+    setCondition('all')
     setReqType('all')
     setKind('all')
     setDateFrom('')
     setDateTo('')
   }
-  const filtersDirty = city !== 'all' || storage !== 'all' || cat !== 'all' || status !== 'all' || reqType !== 'all' || kind !== 'all' || !!dateFrom || !!dateTo
+  const filtersDirty = city !== 'all' || storage !== 'all' || cat !== 'all' || status !== 'all' || condition !== 'all' || reqType !== 'all' || kind !== 'all' || !!dateFrom || !!dateTo
 
   // ---- live: filter options + report rows from the backend ----
   const [filters, setFilters] = useState<CatalogFilters | null>(null)
@@ -102,6 +104,7 @@ export default function Reports() {
     if (d === dataset) return
     setDataset(d)
     setStatus('all') // the two datasets have different statuses
+    setCondition('all')
   }
   useEffect(() => {
     if (!live || !token) return
@@ -114,6 +117,7 @@ export default function Reports() {
         storage: inv && storage !== 'all' ? storage : undefined,
         category_id: inv && cat !== 'all' ? Number(cat) : undefined,
         status: status !== 'all' ? status : undefined,
+        condition: dataset === 'pieces' && condition !== 'all' ? condition : undefined,
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
       })
@@ -130,7 +134,7 @@ export default function Reports() {
     return () => {
       cancelled = true
     }
-  }, [live, token, dataset, city, storage, cat, status, inv, dateFrom, dateTo, t.colDate, state.dataNonce])
+  }, [live, token, dataset, city, storage, cat, status, condition, inv, dateFrom, dateTo, t.colDate, state.dataNonce])
 
   const usingRemote = live && remote !== null
   const loading = live && phase === 'loading'
@@ -221,6 +225,7 @@ export default function Reports() {
         storage: inv && storage !== 'all' ? storage : undefined,
         category_id: inv && cat !== 'all' ? Number(cat) : undefined,
         status: status !== 'all' ? status : undefined,
+        condition: dataset === 'pieces' && condition !== 'all' ? condition : undefined,
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
       })
@@ -263,6 +268,7 @@ export default function Reports() {
     { id: 'transfer', label: ar ? 'نقل' : 'Transfer' },
     { id: 'return', label: ar ? 'إرجاع' : 'Return' },
     { id: 'registered', label: ar ? 'تسجيل' : 'Registered' },
+    { id: 'condition', label: ar ? 'تغيير الحالة' : 'Condition changed' },
   ]
   const liveReqStatusOpts = [{ id: 'all', label: t.allStatuses }, ...(Object.keys(REQSTATUS) as RequestStatus[]).filter((s) => s !== 'pending' && s !== 'approved').map((s) => ({ id: s, label: REQSTATUS[s][ar ? 'ar' : 'en'] }))]
   const recordCount = usingRemote ? remote!.count : rows.length
@@ -338,6 +344,14 @@ export default function Reports() {
               )}
               <Filter value={status} onChange={setStatus} label={dataset === 'msku_movements' ? (ar ? 'نوع الحركة' : 'Movement') : t.colStatus}
                 opts={dataset === 'msku_movements' ? liveMovementOpts : dataset === 'pieces' ? livePieceStatusOpts : inv ? liveInvStatusOpts : liveReqStatusOpts} />
+              {dataset === 'pieces' && (
+                <Filter
+                  label={ar ? 'حالة الأصل' : 'Condition'}
+                  value={condition}
+                  onChange={setCondition}
+                  opts={[{ id: 'all', label: ar ? 'كل الحالات' : 'Any condition' }, { id: 'good', label: ar ? 'جيد' : 'Good' }, { id: 'damaged', label: ar ? 'تالف' : 'Damaged' }]}
+                />
+              )}
             </>
           ) : (
             <>

@@ -181,6 +181,12 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
   // asks for them (`error` — the backend's answer to the last attempt)
   const [fulfilPick, setFulfilPick] = useState<{ row: FlowRow; error: string } | null>(null)
   const [serialsOf, setSerialsOf] = useState<FlowRow | null>(null)
+  // set when the list opens right after a fulfil that generated codes (prompts to mark damaged ones)
+  const [serialsAfterFulfil, setSerialsAfterFulfil] = useState(false)
+  const openSerials = (row: FlowRow, afterFulfil = false) => {
+    setSerialsOf(row)
+    setSerialsAfterFulfil(afterFulfil)
+  }
   const needsPick = (row: FlowRow) => !isInbound && row.trackPieces && row.pieceCount === 0
   const doAction = async (numId: string, kind: 'reject' | 'fulfill', row?: FlowRow, pieceIds?: number[]) => {
     if (!token || actingId) return
@@ -203,6 +209,11 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
             ? ar ? `تم تنفيذ الطلب · ${made.count} رقمًا تسلسليًا${range}` : `Request fulfilled · ${made.count} ${made.count === 1 ? 'serial' : 'serials'}${range}`
             : ar ? 'تم تنفيذ الطلب' : 'Request fulfilled',
       )
+      // codes were generated (more pieces than the check-in named): they can only be marked damaged
+      // now, so open the list with a prompt to do that
+      if (made && row && made.count > row.pieceCount) {
+        openSerials({ ...row, pieceCount: made.count, actionable: false, src: row.src ? { ...row.src, pieces: made.pieces } : row.src }, true)
+      }
       p.refreshData()
     } else if (kind === 'fulfill' && row && !isInbound && /choose the exact serials/i.test(res.error || '')) {
       // the list didn't say it was tracked, but the backend wants serials: ask for them
@@ -328,7 +339,8 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
           id: r.reference,
           product: r.product,
           requester: r.requestedBy,
-          detail: r.detail || '—',
+          // check-outs: where it's issued from (backend from_location — the shelf, or the portable unit's code)
+          detail: (flowKey === 'outbound' ? r.from || r.detail : r.detail) || '—',
           from: r.from,
           to: r.to,
           date: fmtDate(r.date),
@@ -486,15 +498,22 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
                 {!isInbound && <div style={{ fontSize: 11.5, color: '#93a6b1', marginTop: 2 }}>{row.requester}</div>}
                 {row.pieceCount > 0 && (
                   <button
-                    onClick={(e) => { e.stopPropagation(); setSerialsOf(row) }}
+                    onClick={(e) => { e.stopPropagation(); openSerials(row) }}
                     style={{ marginTop: 3, border: 'none', background: '#EFE8FA', color: '#6A4BA8', fontSize: 11, fontWeight: 600, padding: '2px 8px', borderRadius: 999, cursor: 'pointer' }}
                   >
-                    {/* a pending check-in holds only its returning pieces; new ones are numbered on fulfilment */}
-                    {isInbound && row.actionable
-                      ? ar ? `${row.pieceCount} قطعة عائدة` : `${row.pieceCount} returning`
-                      : ar ? `${row.pieceCount} رقمًا تسلسليًا` : `${row.pieceCount} ${row.pieceCount === 1 ? 'serial' : 'serials'}`}
+                    {/* a pending check-in holds the codes it names (scanned / returning); generated ones come on fulfilment */}
+                    {ar ? `${row.pieceCount} رقمًا تسلسليًا` : `${row.pieceCount} ${row.pieceCount === 1 ? 'serial' : 'serials'}`}
                   </button>
                 )}
+                {/* damaged among the pieces the row carries (the first 50) */}
+                {(() => {
+                  const bad = (row.src?.pieces ?? []).filter((x) => x.condition === 'damaged').length
+                  return bad > 0 ? (
+                    <span style={{ marginTop: 3, marginInlineStart: 5, display: 'inline-block', background: '#FBEDED', color: '#C23B3B', fontSize: 11, fontWeight: 600, padding: '2px 8px', borderRadius: 999 }}>
+                      {ar ? `${bad} تالف` : `${bad} damaged`}
+                    </span>
+                  ) : null
+                })()}
                 {needsPick(row) && row.actionable && (
                   <div style={{ fontSize: 11, color: '#A9690A', marginTop: 3 }}>{ar ? 'يلزم اختيار القطع عند التنفيذ' : 'Pick serials when fulfilling'}</div>
                 )}
@@ -631,12 +650,15 @@ export default function Flow({ flowKey }: { flowKey: FlowKey }) {
       {serialsOf && token && (
         <RequestSerialsModal
           ar={ar}
+          accent={accent}
           token={token}
           requestId={Number(serialsOf.numId)}
           reference={serialsOf.id}
           product={serialsOf.product}
           count={serialsOf.pieceCount}
           first={serialsOf.src?.pieces ?? []}
+          canEditCondition={permissions.canRequest}
+          afterFulfil={serialsAfterFulfil}
           onClose={() => setSerialsOf(null)}
         />
       )}

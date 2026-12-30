@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react'
 import { downloadMskuTemplate, importMskus, normalizeMskuCheck, type MskuCheck } from '../portal/api'
+import ConditionEditor from './ConditionEditor'
+import { GOOD_DRAFT, mskuKey, type ConditionDraft } from './conditionDraft'
 import type { MskuMode, MskuProduct, MskuState } from './useMskuCheck'
 import Spinner from './Spinner'
 
@@ -19,6 +21,8 @@ export default function MskuEntry({
   checked,
   checking,
   checkError,
+  conditions,
+  onConditions,
 }: {
   ar: boolean
   accent: string
@@ -30,6 +34,9 @@ export default function MskuEntry({
   checked: MskuCheck | null // the latest answer (may be for a previous list while a new check runs)
   checking: boolean
   checkError: string
+  // per-code condition (keyed by mskuKey); codes not in it are good
+  conditions: Record<string, ConditionDraft>
+  onConditions: (next: Record<string, ConditionDraft>) => void
 }) {
   const [scan, setScan] = useState('')
   const [importing, setImporting] = useState(false)
@@ -104,6 +111,15 @@ export default function MskuEntry({
   const listed = value.codes.map((code, i) => ({ code, i, entry: entries?.[i] ?? null, row: value.rows[i] || i + 1 }))
   const shown = errorsOnly ? listed.filter((x) => x.entry && !x.entry.valid) : listed
   const validCount = s?.valid ?? 0
+  const condOf = (code: string) => conditions[mskuKey(code)]
+  const setCond = (code: string, d: ConditionDraft) => onConditions({ ...conditions, [mskuKey(code)]: d })
+  const clearCond = (code: string) => onConditions(Object.fromEntries(Object.entries(conditions).filter(([k]) => k !== mskuKey(code))))
+  // an asset already recorded as damaged (a return) stays damaged unless marked otherwise
+  const isDamaged = (code: string, i: number) => {
+    const d = condOf(code)
+    return d ? d.condition === 'damaged' : !!entries?.[i]?.valid && entries[i].condition === 'damaged'
+  }
+  const damagedCount = new Set(value.codes.filter((c, i) => isDamaged(c, i)).map(mskuKey)).size
   const countOk = s ? (value.auto ? validCount <= quantity : validCount === quantity) : false
 
   const seg = (active: boolean) => ({
@@ -130,7 +146,11 @@ export default function MskuEntry({
       </div>
 
       {value.mode === 'generate' ? (
-        <div style={{ fontSize: 12, color: '#7e93a0' }}>{ar ? 'تُولَّد الرموز عند تنفيذ الطلب.' : 'Codes are generated when the request is fulfilled.'}</div>
+        <div style={{ fontSize: 12, color: '#7e93a0' }}>
+          {ar
+            ? 'تُولَّد الرموز عند تنفيذ الطلب. يمكن تسجيل الأصول التالفة بعد التنفيذ من قائمة أرقام الطلب.'
+            : "Codes are generated when the request is fulfilled. Mark any damaged assets after that, from the request's serials list."}
+        </div>
       ) : (
         <>
           {value.mode === 'scan' ? (
@@ -183,6 +203,7 @@ export default function MskuEntry({
                     ? [
                         ar ? `${s.newCount} جديد` : `${s.newCount} new`,
                         s.returning ? (ar ? `${s.returning} عائد` : `${s.returning} returning`) : '',
+                        damagedCount ? (ar ? `${damagedCount} تالف` : `${damagedCount} damaged`) : '',
                         s.errors ? (ar ? `${s.errors} خطأ` : `${s.errors} with errors`) : '',
                         s.missing > 0 && !value.auto ? (ar ? `ينقص ${s.missing}` : `${s.missing} missing`) : '',
                         s.toGenerate > 0 ? (ar ? `${s.toGenerate} ستُولَّد` : `${s.toGenerate} to generate`) : '',
@@ -202,13 +223,36 @@ export default function MskuEntry({
               <div style={{ border: '1px solid #EDF1F4', borderRadius: 8, maxHeight: 240, overflowY: 'auto' }}>
                 {shown.slice(0, MAX_SHOWN).map(({ code, i, entry, row }) => {
                   const c = entry ? chip(entry) : null
+                  const d = condOf(code)
+                  const bad = d?.condition === 'damaged'
+                  // a condition only makes sense for a code that can be checked in
+                  const canMark = !!code.trim() && (!entry || entry.valid)
+                  // a return recorded as damaged: unlisted, it keeps that condition; repaired → mark good
+                  const wasDamaged = !!entry?.valid && entry.condition === 'damaged'
+                  const keepsDamage = wasDamaged && !d
+                  const markedGood = wasDamaged && d?.condition === 'good'
                   return (
-                    <div key={`${i}-${code}`} style={{ display: 'grid', gridTemplateColumns: '34px minmax(0,1fr) auto 22px', gap: 8, alignItems: 'center', padding: '6px 10px', borderBottom: '1px solid #F2F5F7' }}>
+                    <div key={`${i}-${code}`} style={{ borderBottom: '1px solid #F2F5F7', background: bad || keepsDamage ? '#FFFAFA' : undefined }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '34px minmax(0,1fr) auto auto 22px', gap: 8, alignItems: 'center', padding: '6px 10px' }}>
                       <span style={{ fontSize: 11, color: '#aab9c2', fontVariantNumeric: 'tabular-nums' }}>{row}</span>
                       <span style={{ minWidth: 0 }}>
                         <span style={{ display: 'block', fontSize: 12.5, fontWeight: 600, color: '#1c3a4a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{code || (ar ? '(فارغ)' : '(empty)')}</span>
                         {entry && !entry.valid && <span style={{ display: 'block', fontSize: 11, color: '#C23B3B' }}>{entry.message}</span>}
                         {entry?.valid && entry.status === 'returning' && <span style={{ display: 'block', fontSize: 11, color: '#6A4BA8' }}>{entry.message}</span>}
+                        {keepsDamage && (
+                          <span style={{ display: 'block', fontSize: 11, color: '#C23B3B' }}>
+                            {(ar ? 'يبقى تالفًا' : 'Stays damaged') + (entry!.conditionNote ? `: ${entry!.conditionNote}` : '')}{' '}
+                            <button type="button" onClick={() => setCond(code, { ...GOOD_DRAFT, condition: 'damaged', note: entry!.conditionNote })} style={{ ...linkBtn, fontSize: 11 }}>
+                              {ar ? 'تحديث الضرر' : 'Update damage'}
+                            </button>
+                          </span>
+                        )}
+                        {markedGood && (
+                          <span style={{ display: 'block', fontSize: 11, color: '#3F8A66' }}>
+                            {ar ? 'سيُستلم بحالة جيدة (تم إصلاحه).' : 'Comes in as Good (repaired).'}{' '}
+                            <button type="button" onClick={() => clearCond(code)} style={{ ...linkBtn, fontSize: 11 }}>{ar ? 'تراجع' : 'Undo'}</button>
+                          </span>
+                        )}
                       </span>
                       {c ? (
                         <span style={{ fontSize: 10.5, fontWeight: 600, padding: '2px 8px', borderRadius: 999, background: c.bg, color: c.color, whiteSpace: 'nowrap' }}>
@@ -217,7 +261,29 @@ export default function MskuEntry({
                       ) : (
                         <span />
                       )}
+                      {keepsDamage ? (
+                        <button type="button" onClick={() => setCond(code, GOOD_DRAFT)} style={{ ...linkBtn, color: '#3F8A66', fontSize: 11 }}>
+                          {ar ? 'جيد الآن؟' : 'Mark good'}
+                        </button>
+                      ) : markedGood ? (
+                        <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 8px', borderRadius: 999, background: '#EEF6F1', color: '#3F8A66', whiteSpace: 'nowrap' }}>{ar ? 'جيد' : 'Good'}</span>
+                      ) : canMark && !bad ? (
+                        <button type="button" onClick={() => setCond(code, { ...(d ?? GOOD_DRAFT), condition: 'damaged' })} style={{ ...linkBtn, color: '#C23B3B', fontSize: 11 }}>
+                          {ar ? 'تالف؟' : 'Mark damaged'}
+                        </button>
+                      ) : bad ? (
+                        <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 8px', borderRadius: 999, background: '#FBEDED', color: '#C23B3B', whiteSpace: 'nowrap' }}>{ar ? 'تالف' : 'Damaged'}</span>
+                      ) : (
+                        <span />
+                      )}
                       <button type="button" onClick={() => removeAt([i])} aria-label={ar ? 'حذف' : 'Remove'} style={{ border: 'none', background: 'none', color: '#93a6b1', fontSize: 15, cursor: 'pointer', padding: 0 }}>×</button>
+                    </div>
+                    {/* damaged: the note and photos the client requires, right under the code */}
+                    {bad && canMark && (
+                      <div style={{ padding: '0 10px 10px', paddingInlineStart: 52 }}>
+                        <ConditionEditor ar={ar} value={d!} onChange={(next) => setCond(code, next)} />
+                      </div>
+                    )}
                     </div>
                   )
                 })}
